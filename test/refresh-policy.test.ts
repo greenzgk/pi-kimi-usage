@@ -10,6 +10,7 @@ import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
 import {
   BAR_30,
   BAR_85,
+  BAR_ERROR,
   activate,
   expireTtl,
   fixtureNormal,
@@ -101,7 +102,10 @@ describe("refresh policy: single-flight (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(1); // only the first read ever fetches
     fake.fetchDeferreds[0]?.reject(new Error("leave it failed"));
     await fake.settle();
-    expect(fake.statuses).toHaveLength(0);
+    // #4: the failed read renders the broken bar - single-flight dropped the
+    // concurrent trigger's request, not the attempt's outcome.
+    expect(fake.statuses).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
   it("a failed read counts against the attempt TTL: no retry storm, one retry after 60s", async () => {
@@ -112,13 +116,14 @@ describe("refresh policy: single-flight (public entry seam)", () => {
     await fake.emit("session_start", { reason: "startup" });
     fake.fetchDeferreds[0]?.reject(new Error("network down"));
     await fake.settle();
-    expect(fake.statuses).toHaveLength(0); // failed read stays silent (#4 renders it)
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // #4: the failed read renders the broken bar
 
     fake.clock.advance(59_999);
     await fake.emit("agent_settled", { aborted: false });
     await fake.emit("model_select", { source: "fake" });
     await fake.emit("agent_settled", { aborted: false });
     expect(fake.fetchCalls).toHaveLength(1); // all inside the window: no new request
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // suppressed triggers keep showing it (#4)
 
     // Once the attempt window closes the next trigger retries and renders.
     fake.clock.advance(1);
@@ -131,14 +136,15 @@ describe("refresh policy: single-flight (public entry seam)", () => {
 });
 
 describe("refresh policy: 15s request deadline (public entry seam)", () => {
-  it("a read that completes after 15s counts as failed: no bar, not cached", async () => {
+  it("a read that completes after 15s counts as failed: broken bar, not cached", async () => {
     const fake = makeFakePi({ controlled: true });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     fake.clock.advance(15_001);
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.statuses).toHaveLength(0); // abandoned at completion: stays silent (#4)
+    expect(fake.statuses).toHaveLength(1); // abandoned at completion: failed read (#4)
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
 
     // The attempt TTL still applies to a completion-time failure: no re-read
     // until the window from the attempt start closes.
@@ -159,10 +165,11 @@ describe("refresh policy: 15s request deadline (public entry seam)", () => {
     fake.clock.advance(15_000);
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.statuses).toHaveLength(0);
+    expect(fake.statuses).toHaveLength(1); // inclusive deadline: failed read (#4)
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
-  it("a trigger at the deadline abandons a hung read; last good bar survives until a healthy read", async () => {
+  it("a trigger at the deadline abandons a hung read; the broken bar replaces the last good bar", async () => {
     const fake = makeFakePi({ controlled: true });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
@@ -180,13 +187,13 @@ describe("refresh policy: 15s request deadline (public entry seam)", () => {
     // counts as failed. No THIRD request yet: read #2's attempt owns the TTL.
     expect(fake.fetchCalls[1]?.signal?.aborted).toBe(true);
     expect(fake.fetchCalls).toHaveLength(2);
-    expect(fake.latestStatus()).toBe(BAR_85); // footer keeps its last good bar
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // #4: abandoning failed the read - broken bar, not a stale success
 
     // The abandoned read lands late with DIFFERENT data: it must render nothing
-    // and cache nothing - the token guard drops it.
+    // and cache nothing - the token guard drops it, so the error bar stands.
     fake.fetchDeferreds[1]?.resolve(jsonResponse(payloadWithFiveHour(70, 100)));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
 
     // Once #2's attempt window closes, a healthy read replaces it.
     expireTtl(fake);
