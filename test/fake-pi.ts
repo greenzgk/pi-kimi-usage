@@ -55,6 +55,13 @@ export interface RecordedWidget {
 
 /** A pi.registerCommand registration as the real API captures it
  * (RegisteredCommand minus name/sourceInfo). */
+/** One ctx.ui.notify call; the fake records notifications too (#8 leak sweep). */
+export interface RecordedNotification {
+  message: string;
+  level: string;
+  at: number;
+}
+
 export interface RecordedCommand {
   name: string;
   description?: string;
@@ -117,6 +124,8 @@ export interface FakePi {
   widgets: RecordedWidget[];
   /** The most recent setWidget call, if any. */
   latestWidget(): RecordedWidget | undefined;
+  /** Every notify call in order (#8: leak sweeps cover this channel too). */
+  notifications: RecordedNotification[];
   /** Commands registered via pi.registerCommand, keyed by name. */
   commands: Map<string, RecordedCommand>;
   /** Invoke a registered command exactly like pi does (args default ""). */
@@ -145,6 +154,7 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
   const fetchDeferreds: ControlledFetch[] = [];
   const statuses: RecordedStatus[] = [];
   const widgets: RecordedWidget[] = [];
+  const notifications: RecordedNotification[] = [];
   const commands = new Map<string, RecordedCommand>();
   // "auth" in options distinguishes an explicit `auth: undefined` (resolution
   // fails, like an unconfigured provider) from the option simply not being passed.
@@ -205,7 +215,9 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
           at: clock.now(),
         });
       },
-      notify() {},
+      notify(message: string, level = "info") {
+        notifications.push({ message, level, at: clock.now() });
+      },
       theme: {
         // Tag colored segments so tests can assert color roles inside the exact
         // status string pi would render, e.g. <<dim:[>>.
@@ -295,6 +307,7 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
     statusTexts: () => statuses.map((s) => s.text),
     widgets,
     latestWidget: () => widgets.at(-1),
+    notifications,
     commands,
     invokeCommand,
     setModel(provider: string, id = "model") {

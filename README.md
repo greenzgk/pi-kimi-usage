@@ -10,9 +10,10 @@ configure.
   5-hour window as `[#####-]•5h`: the fill is the share of quota remaining,
   (>50% accent, 20-50% warning, <20% error). A failed usage read
   replaces the bar with `[??????]•5h` instead of leaving a stale number up.
-- **`/kimi-usage` panel** - above the editor, one row per usage window the
-  API reports (up to three): name, a 20-cell remaining-quota bar, the
-  percentage, and when the window resets.
+- **`/kimi-usage` panel** - above the editor: a title row, an overall summary
+  row when the account reports one, one row per usage window the API reports
+  (name, a 20-cell remaining-quota bar, the percentage, and when the window
+  resets), and a booster-wallet row whenever booster credits are above zero.
 
 ## Using `/kimi-usage`
 
@@ -24,11 +25,18 @@ configure.
   A shown panel is a static snapshot - later background reads update only the
   footer.
 - If the read fails the panel says why: login required, quota unavailable,
-  network unreachable, or usage unavailable.
+  network unreachable, or usage unavailable - unless a successful read from
+  the last 60 seconds is still fresh, in which case the panel just shows
+  those numbers; a failure never wipes fresher data.
 
 Background reads need no timers and no setup: they run on session start,
 model switches and agent-settled moments, at most one per 60 seconds, each
-bounded to 15 seconds. In print/RPC (headless) mode the extension is inert.
+bounded to 15 seconds. In headless pi - print mode (`pi -p`) and `--mode
+json` - there is no UI channel and the extension is completely inert: no
+renders, no requests. In RPC mode (`pi --mode rpc`) pi does give extensions
+a UI channel, so the bar and panel travel as ordinary UI requests over the
+protocol, which the client may render or ignore; the extension never
+crashes in any mode.
 
 ## Install
 
@@ -51,5 +59,10 @@ the terminal UI (asserted by tests).
 
 ## Development
 
-`vp install`, then `vp test` (vitest through the fake pi harness) and
-`pnpm exec tsc --noEmit`.
+`vp install`, then the three gates:
+
+- `vp check` - format + lint (`vp check --fix` autofixes)
+- `vp test` - the vitest suite, run through the fake pi harness
+- `pnpm exec tsc --noEmit` - types
+
+`npm run check` and `npm test` are shorthands for the first two.

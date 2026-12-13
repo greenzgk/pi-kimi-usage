@@ -535,21 +535,20 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * Render the cached/successful read's 5h window into the footer. A success
      * whose payload carries no 5h window CLEARS a stale bar (#8): the latest
      * outcome is success, so an old broken bar would claim a failure that was
-     * just disproven. Returns whether a bar is on screen now.
+     * just disproven.
      */
-    const renderFooterFromRead = (ctx: ExtensionContext, usage: UsageRead): boolean => {
-      if (!kimiFooterActive(ctx)) return footerShown; // not our row to draw or clear
+    const renderFooterFromRead = (ctx: ExtensionContext, usage: UsageRead): void => {
+      if (!kimiFooterActive(ctx)) return; // not our row to draw or clear
       const five = usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
       if (five === undefined) {
         if (footerShown) {
           ctx.ui.setStatus(STATUS_KEY, undefined);
           footerShown = false;
         }
-        return false;
+        return;
       }
       ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
       footerShown = true;
-      return true;
     };
     /**
      * The broken footer bar (#4, story 16): [??????]•5h - a failed read means
@@ -784,7 +783,9 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           payload = await response.json();
         } catch {
           if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-          failFooter(ctx); // #4: body read failed - the read failed
+          // #4: body read failed - the read failed. #8-C: an unmapped 2xx
+          // answer keeps the story an earlier refusal named.
+          failFooter(ctx, firstMappedCause);
           return;
         }
         if (abandoned()) return;
@@ -797,8 +798,10 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         const usage = parseUsagePayload(payload);
         if (usage === null) {
           // #4: an ok response whose body is not usage data is still a read
-          // that failed to produce usage - broken bar, nothing cached.
-          failFooter(ctx);
+          // that failed to produce usage - broken bar, nothing cached. #8-C:
+          // a mapped cause from earlier in the exchange survives this
+          // unmapped final answer.
+          failFooter(ctx, firstMappedCause);
           return;
         }
         lastRead = { usage, readAt: now() };

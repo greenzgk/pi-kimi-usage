@@ -50,8 +50,11 @@ export const BAR_30 = "<<dim:[>><<warning:##>><<dim:----]•5h>>";
 export const BAR_ERROR = "<<dim:[>><<error:??????>><<dim:]•5h>>";
 
 /** HTTP error fixture (#4): a response with `status` and an inert JSON body. */
-export function httpError(status: number): Response {
-  return new Response(JSON.stringify({ error: { message: "fake failure" } }), { status });
+export function httpError(
+  status: number,
+  body = JSON.stringify({ error: { message: "fake failure" } }),
+): Response {
+  return new Response(body, { status });
 }
 
 /** Mirror of REFRESH_TTL_MS: advancing this far closes every prior gate window. */

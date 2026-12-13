@@ -353,6 +353,12 @@ describe("panel failure causes (public entry seam)", () => {
       responses: [httpError(401), jsonResponse(body)],
     });
     expect(viaFallback.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
+    // primary 401, fallback 200-but-junk: the final answer is UNMAPPED like a
+    // transport throw, so the first mapped cause still names the story (#8-C
+    // - pre-fix this rendered the generic row).
+    const junk = new Response("not json at all", { status: 200 });
+    const junkFinal = await panelAfterFailure({ responses: [httpError(401), junk] });
+    expect(junkFinal.lines).toEqual([TITLE, "login required"]);
   });
 });
 
@@ -447,6 +453,8 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
     // not vanish: the read it joined failed (abandoned) and a newer one is
     // running. The abandonment records no cause (unmapped), so the joined
     // read honestly renders the generic row - and crucially renders at all.
+    // exactly one render: the abandoned join itself stays silent
+    expect(fake.widgets).toHaveLength(1);
     expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
   });
 
@@ -464,5 +472,12 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
     // panel mid-turn - exactly what agent_start hides. The footer takes it.
     expect(fake.widgets).toHaveLength(0);
     expect(fake.latestStatus()).toBe(BAR_85);
+    // the skip must not wedge the command: next time it works normally
+    const reShown = fake.invokeCommand("kimi-usage");
+    await fake.settle();
+    fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
+    await reShown;
+    expect(fake.widgets).toHaveLength(1);
+    expect(fake.latestWidget()?.lines?.[0]).toBe(TITLE);
   });
 });
