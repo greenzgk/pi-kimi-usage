@@ -32,8 +32,11 @@ const LABEL_5H = "5h";
 /** Booster balance is fixed-point: 1e6 units per cent. */
 const FIXED_POINT_CENTS = 1_000_000;
 /**
- * Refresh policy (#3): triggers within this TTL of the last SUCCESSFUL read
- * start no request; a fresh cached read is rendered instead.
+ * Refresh policy (#3): at most one read ATTEMPT per this TTL - counted from
+ * the start of the last attempt, success or failure alike, so a failing API
+ * cannot turn trigger storms into retry storms (user story 7). A trigger that
+ * starts no request still renders the last successful read while it is inside
+ * this TTL, so the bar stays visible.
  */
 const REFRESH_TTL_MS = 60_000;
 /**
@@ -213,7 +216,7 @@ function fillColorRole(remainingPercent: number): "accent" | "warning" | "error"
 }
 
 /** Render the cached/successful read's 5h window into the footer (if present). */
-function renderRead(ctx: ExtensionContext, usage: UsageRead): void {
+function renderFooterFromRead(ctx: ExtensionContext, usage: UsageRead): void {
   const five = usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
   if (five === undefined) return;
   ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
@@ -281,6 +284,15 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * abandoned read are ignored via the token guard (no stale cache/render).
      */
     let inflight: { token: object; startedAt: number; controller: AbortController } | undefined;
+    /** Start time of the last read attempt, success OR failure (#3 story 7). */
+    let lastAttemptAt: number | undefined;
+
+    const pastDeadline = (startedAt: number): boolean => now() - startedAt >= REQUEST_TIMEOUT_MS;
+    /** The last successful read while still inside the TTL, else undefined. */
+    const freshRead = (): UsageRead | undefined =>
+      lastRead !== undefined && now() - lastRead.readAt < REFRESH_TTL_MS
+        ? lastRead.usage
+        : undefined;
 
     const refresh = async (ctx: ExtensionContext): Promise<void> => {
       if (!ctx.hasUI) return;
@@ -292,7 +304,13 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       lastKimiActive = true;
 
       if (inflight !== undefined) {
-        if (now() - inflight.startedAt < REQUEST_TIMEOUT_MS) return; // single-flight
+        if (!pastDeadline(inflight.startedAt)) {
+          // Someone else already reads: no second request. A fresh cached read
+          // is still re-rendered so a model switch shows the bar immediately.
+          const cached = freshRead();
+          if (cached !== undefined) renderFooterFromRead(ctx, cached);
+          return;
+        }
         // Past the 15s deadline: abandon it. abort() cancels the real request;
         // clearing the slot counts the read as failed (nothing cached, footer
         // keeps its last good bar). The abandoned run exits silently on its
@@ -301,9 +319,20 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         inflight = undefined;
       }
 
-      // TTL gate: a read younger than 60s is rendered from cache, no request.
-      if (lastRead !== undefined && now() - lastRead.readAt < REFRESH_TTL_MS) {
-        renderRead(ctx, lastRead.usage);
+      // Attempt gate: at most one read per TTL since the last attempt START,
+      // counted even when that attempt failed - a failing API (401, DNS) must
+      // not turn every trigger into a fresh request. The last good bar, if still
+      // fresh, is re-rendered instead.
+      if (lastAttemptAt !== undefined && now() - lastAttemptAt < REFRESH_TTL_MS) {
+        const cached = freshRead();
+        if (cached !== undefined) renderFooterFromRead(ctx, cached);
+        return;
+      }
+      // Result TTL: a successful read younger than 60s is rendered, no request
+      // (reachable when the attempt gate is open but the cache is still fresh).
+      const cached = freshRead();
+      if (cached !== undefined) {
+        renderFooterFromRead(ctx, cached);
         return;
       }
 
@@ -311,11 +340,14 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       // before the first await so no concurrent trigger can start a second read.
       const token = {};
       const startedAt = now();
+      lastAttemptAt = startedAt;
       const controller = new AbortController();
       inflight = { token, startedAt, controller };
+      /** True once a later trigger has abandoned this run (or a new one owns the slot). */
+      const abandoned = (): boolean => inflight?.token !== token;
       try {
         const authResult = await ctx.modelRegistry.getProviderAuth(PROVIDER_ID);
-        if (inflight?.token !== token) return; // abandoned; already counted failed
+        if (abandoned()) return; // abandoned; already counted failed
         if (!authResult) return; // ticket 4: signed-out / re-auth notification
         const bearer = bearerToken(authResult.auth.apiKey, authResult.auth.headers);
         if (!bearer) return; // ticket 4: error state
@@ -331,7 +363,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         } catch {
           return; // network error or our own abort; ticket 4 shows the error
         }
-        if (inflight?.token !== token) return;
+        if (abandoned()) return;
         if (!response.ok) return; // ticket 4: status -> message mapping
 
         let payload: unknown;
@@ -340,24 +372,33 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         } catch {
           return; // body read failed or was aborted; ticket 4
         }
-        if (inflight?.token !== token) return;
-        if (now() - startedAt >= REQUEST_TIMEOUT_MS) {
+        if (abandoned()) return;
+        if (pastDeadline(startedAt)) {
           return; // exceeded 15s: abandoned, counted failed - no cache, no render
         }
         const usage = parseUsagePayload(payload);
         if (usage === null) return;
         lastRead = { usage, readAt: now() };
-        renderRead(ctx, usage);
+        renderFooterFromRead(ctx, usage);
       } finally {
         if (inflight?.token === token) inflight = undefined;
       }
     };
 
-    // Handlers return the refresh promise so the event loop (and the test
-    // harness's emit) awaits the full read instead of fire-and-forget.
-    pi.on("session_start", (_event, ctx) => refresh(ctx));
-    pi.on("model_select", (_event, ctx) => refresh(ctx));
-    pi.on("agent_settled", (_event, ctx) => refresh(ctx));
+    // Fire-and-forget ON PURPOSE: real pi awaits each handler serially and
+    // awaits the agent_settled emit before resolving idle. Returning the
+    // refresh promise would make turn completion wait on the usage fetch and
+    // starve the next trigger - the one that would abort a past-deadline read.
+    // The test harness drains microtasks instead (fake-pi settle()).
+    pi.on("session_start", (_event, ctx) => {
+      void refresh(ctx).catch(() => {});
+    });
+    pi.on("model_select", (_event, ctx) => {
+      void refresh(ctx).catch(() => {});
+    });
+    pi.on("agent_settled", (_event, ctx) => {
+      void refresh(ctx).catch(() => {});
+    });
   };
 }
 

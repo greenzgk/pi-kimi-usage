@@ -23,6 +23,11 @@ export interface RecordedFetch {
   headers: Record<string, string>;
   /** Fake-clock reading when the call was made (timing assertions). */
   at: number;
+  /**
+   * The AbortSignal the extension passed, if any. After an abandonment the
+   * test can assert signal.aborted to see the abandon actually reach fetch.
+   */
+  signal: AbortSignal | undefined;
 }
 
 export interface RecordedStatus {
@@ -90,8 +95,9 @@ export interface FakePi {
   /** fetch to inject into createKimiUsageExtension({ fetch }). */
   fetch: NonNullable<KimiUsageExtensionDeps["fetch"]>;
   /**
-   * Fire an event; resolves when every handler's returned promise settles
-   * (the extension returns its refresh promise, so emit awaits the whole read).
+   * Fire an event and drain microtasks (settle), mirroring how much of a
+   * fire-and-forget handler pi's own loop would process. Settled fetches are
+   * complete when emit resolves; controlled fetches have merely reached fetch.
    */
   emit(type: string, extra?: Record<string, unknown>): Promise<void>;
   /**
@@ -168,18 +174,35 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
       unknown
     >;
     for (const [k, v] of Object.entries(raw)) headers[k.toLowerCase()] = String(v);
+    const signal = (init as { signal?: AbortSignal })?.signal;
     fetchCalls.push({
       url: String(input),
       method: String((init as { method?: string })?.method ?? "GET"),
       headers,
       at: clock.now(),
+      signal,
     });
     if (options.controlled) {
+      let settled = false;
       let resolveCall: (response: Response) => void = () => {};
       let rejectCall: (error: Error) => void = () => {};
       const pending = new Promise<Response>((resolve, reject) => {
-        resolveCall = resolve;
-        rejectCall = reject;
+        resolveCall = (response) => {
+          if (!settled) {
+            settled = true;
+            resolve(response);
+          }
+        };
+        rejectCall = (error) => {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        };
+      });
+      // Like real fetch: aborting the signal rejects the pending call.
+      signal?.addEventListener("abort", () => {
+        rejectCall(new Error("AbortError: signal aborted"));
       });
       fetchDeferreds.push({ resolve: resolveCall, reject: rejectCall });
       return pending;
@@ -191,11 +214,15 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
 
   async function emit(type: string, extra: Record<string, unknown> = {}): Promise<void> {
     const event = { type, ...extra } as never;
-    // Await whatever promise each handler returns.
+    // Real pi awaits the handler's return; our handlers are fire-and-forget
+    // and return undefined, so emulate pi's microtask processing with a drain:
+    // awaiting emit means the triggered read has run as far as its awaits allow
+    // (settled fetch: fully done; controlled fetch: reached fetch).
     const returned = (handlers.get(type) ?? []).map((handler) =>
       Promise.resolve(handler(event, ctx)),
     );
     await Promise.all(returned);
+    await settle();
   }
 
   async function settle(): Promise<void> {

@@ -27,6 +27,21 @@ export function jsonResponse(body: string): Response {
   return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
 }
 
+/**
+ * Footer strings the current fixture renders: 85% remaining (accent fill) and
+ * 30% remaining (warning fill), exactly as the fake theme tags them.
+ */
+export const BAR_85 = "<<dim:[>><<accent:#####>><<dim:-]•5h>>";
+export const BAR_30 = "<<dim:[>><<warning:##>><<dim:----]•5h>>";
+
+/** Mirror of REFRESH_TTL_MS: advancing this far closes every prior gate window. */
+export const REFRESH_TTL = 60_000;
+
+/** Move the fake clock past the refresh TTL (attempt and result windows). */
+export function expireTtl(fake: FakePi): void {
+  fake.clock.advance(REFRESH_TTL);
+}
+
 /** Payload with the 5h row rewritten; remaining = limit - used. */
 export function payloadWithFiveHour(
   used: number,
