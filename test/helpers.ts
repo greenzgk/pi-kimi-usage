@@ -1,0 +1,49 @@
+/**
+ * Shared activation + fixture helpers for the behavior tests that drive the
+ * extension through its public entry seam (fake-pi). Kept out of the test
+ * files so refresh-policy and footer-bar assert through identical wiring.
+ */
+import { readFileSync } from "node:fs";
+import { createKimiUsageExtension } from "../src/kimi-usage.ts";
+import type { FakePi } from "./fake-pi.ts";
+
+export const fixtureNormal = readFileSync(
+  new URL("./fixtures/usages-normal.json", import.meta.url),
+  "utf8",
+);
+
+/** Activate the extension on the fake pi, wired to its fake fetch and fake clock. */
+export function activate(fake: FakePi): void {
+  createKimiUsageExtension({ fetch: fake.fetch, now: fake.clock.now })(fake.api);
+}
+
+/** Set the active model and fire model_select (the event pi emits on model changes). */
+export async function selectModel(fake: FakePi, provider: string, id = "model"): Promise<void> {
+  fake.setModel(provider, id);
+  await fake.emit("model_select", { model: fake.ctx.model, source: "fake" });
+}
+
+export function jsonResponse(body: string): Response {
+  return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+}
+
+/** Payload with the 5h row rewritten; remaining = limit - used. */
+export function payloadWithFiveHour(
+  used: number,
+  limit: number,
+  timeUnit = "TIME_UNIT_HOUR",
+  duration = 5,
+): string {
+  const payload = JSON.parse(fixtureNormal) as {
+    limits: {
+      name: string;
+      window: { duration: number; timeUnit: string };
+      detail: { used: number; limit: number };
+    }[];
+  };
+  const five = payload.limits.find((row) => row.name === "5h");
+  if (!five) throw new Error("fixture lost its 5h row");
+  five.window = { duration, timeUnit };
+  five.detail = { used, limit };
+  return JSON.stringify(payload);
+}
