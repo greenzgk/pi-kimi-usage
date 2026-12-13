@@ -14,39 +14,19 @@ import {
   BAR_30,
   BAR_85,
   BAR_ERROR,
+  TITLE,
   activate,
   expireTtl,
   fixtureNormal,
   jsonResponse,
   payloadWithFiveHour,
+  row,
 } from "./helpers.ts";
 
 const PANEL_KEY = "kimi-usage";
-const TITLE = "Kimi usage";
 // #7: 'usage unavailable' is no longer referenced here - the one failing-read
 // test now pins the mapped 'login required' cause row.
-
-/**
- * One panel row exactly as rendered: name left-padded (padStart) to the
- * column width, " → " separators, filled ▰ tagged with the threshold role,
- * empty ▱ dim, percent right-aligned to width 4 (the fake theme tags colors,
- * see fake-pi fg), and the #7 reset column when the row carries a resetTime.
- */
-function row(
-  label: string,
-  width: number,
-  role: string,
-  fill: number,
-  pct: string,
-  reset?: string,
-): string {
-  return (
-    `${label.padStart(width)} → ` +
-    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
-    (reset === undefined ? "" : ` → ${reset}`)
-  );
-}
-
+// row()/TITLE: shared with panel-details.test.ts in helpers.ts (#8 tidy).
 // The normal fixture renders (CLOCK_START = 2026-12-13T00:00:00Z, TZ pinned to
 // UTC by helpers.ts): summary 'usage' 87.65% -> fill 18, 88%, reset +7d;
 // 5h 85% -> fill 17, reset +10h; week 60% -> fill 12, reset +7d.

@@ -207,6 +207,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
+    expect(fake.fetchCalls).toHaveLength(2); // #5: both hosts of the exchange answered
     expect(fake.statuses).toHaveLength(1);
     expect(fake.latestStatus()).toBe(BAR_ERROR);
   });

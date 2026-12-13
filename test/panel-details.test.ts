@@ -11,9 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
-import { activate, BAR_ERROR, httpError, jsonResponse } from "./helpers.ts";
-
-const TITLE = "Kimi usage";
+import { activate, BAR_ERROR, httpError, jsonResponse, row, TITLE } from "./helpers.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -22,25 +20,6 @@ const DAY = 24 * HOUR;
 /** An ISO stamp `offset` ms after the FakeClock epoch. */
 function at(offset: number): string {
   return new Date(CLOCK_START + offset).toISOString();
-}
-
-/**
- * One panel row exactly as rendered: name padStart(width) -> " -> " -> 20-cell
- * bar -> " -> " -> percent padStart(4) -> optional " -> resets ..." column.
- */
-function row(
-  label: string,
-  width: number,
-  role: string,
-  fill: number,
-  pct: string,
-  reset?: string,
-): string {
-  return (
-    `${label.padStart(width)} → ` +
-    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
-    (reset === undefined ? "" : ` → ${reset}`)
-  );
 }
 
 describe("panel reset column (public entry seam)", () => {
@@ -121,6 +100,29 @@ describe("panel reset column (public entry seam)", () => {
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
       row("edge", 4, "accent", 20, "100", "resets 23:59"),
+    ]);
+  });
+
+  it("renders a +02:00-stamped resetTime at its UTC clock time (documented: local methods on the parsed instant)", async () => {
+    // What "local" means here is the documented decision: resetLabel formats the
+    // PARSED epoch instant with LOCAL Date methods, and helpers.ts pins the suite
+    // to TZ=UTC - so the row shows UTC wall time, and the offset in the stamp is
+    // just how the instant was written. 12:00+02:00 IS 10:00Z: "resets 10:00".
+    const body = JSON.stringify({
+      limits: [
+        {
+          name: "tz",
+          window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+          detail: { used: 0, limit: 100, resetTime: "2026-12-13T12:00:00+02:00" },
+        },
+      ],
+    });
+    const fake = makeFakePi({ responses: [jsonResponse(body)] });
+    activate(fake);
+    await fake.invokeCommand("kimi-usage");
+    expect(fake.latestWidget()?.lines).toEqual([
+      TITLE,
+      row("tz", 2, "accent", 20, "100", "resets 10:00"),
     ]);
   });
 

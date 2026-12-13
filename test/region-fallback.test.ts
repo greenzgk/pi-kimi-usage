@@ -11,6 +11,9 @@ import { makeFakePi } from "./fake-pi.ts";
 import {
   BAR_85,
   BAR_ERROR,
+  FAKE_BEARER,
+  FALLBACK_URL,
+  PRIMARY_URL,
   activate,
   expireTtl,
   fixtureNormal,
@@ -19,9 +22,8 @@ import {
   selectModel,
 } from "./helpers.ts";
 
-/** The two hosts of the contract, spelled out per the spec: primary .com, fallback .ai. */
-const PRIMARY_URL = "https://api.kimi.com/coding/v1/usages";
-const FALLBACK_URL = "https://api.kimi.ai/coding/v1/usages";
+// Host URLs and the default bearer come from helpers.ts (#8 tidy: they used to
+// be hardcoded here; the contract per spec is primary .com, fallback .ai).
 
 describe("region fallback: non-2xx on the preferred host triggers one try on the other (public entry seam)", () => {
   it("tries api.kimi.ai once with the same request when the primary host answers non-2xx", async () => {
@@ -37,11 +39,11 @@ describe("region fallback: non-2xx on the preferred host triggers one try on the
       ).toEqual([PRIMARY_URL, FALLBACK_URL]);
       // The retry is THE SAME request: GET with the identical Bearer.
       expect(fake.fetchCalls[0]?.headers["authorization"], String(status)).toBe(
-        "Bearer fake-token-1",
+        FAKE_BEARER,
       );
       expect(fake.fetchCalls[1]?.method, String(status)).toBe("GET");
       expect(fake.fetchCalls[1]?.headers["authorization"], String(status)).toBe(
-        "Bearer fake-token-1",
+        FAKE_BEARER,
       );
       // The fallback answer is an ordinary success: the bar renders from it.
       expect(fake.latestStatus(), String(status)).toBe(BAR_85);
