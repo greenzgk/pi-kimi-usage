@@ -1,48 +1,13 @@
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createKimiUsageExtension } from "../src/kimi-usage.ts";
-import { CLOCK_START, makeFakePi, type FakePi } from "./fake-pi.ts";
-
-const fixtureNormal = readFileSync(
-  new URL("./fixtures/usages-normal.json", import.meta.url),
-  "utf8",
-);
-
-/** Activate the extension on the fake pi, wired to its fake fetch and fake clock. */
-function activate(fake: FakePi): void {
-  createKimiUsageExtension({ fetch: fake.fetch, now: fake.clock.now })(fake.api);
-}
-
-/** Set the active model and fire model_select (the event pi emits on model changes). */
-async function selectModel(fake: FakePi, provider: string, id = "model"): Promise<void> {
-  fake.setModel(provider, id);
-  await fake.emit("model_select", { model: fake.ctx.model, source: "fake" });
-}
-
-function jsonResponse(body: string): Response {
-  return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
-}
-
-/** Payload with the 5h row rewritten; remaining = limit - used. */
-function payloadWithFiveHour(
-  used: number,
-  limit: number,
-  timeUnit = "TIME_UNIT_HOUR",
-  duration = 5,
-): string {
-  const payload = JSON.parse(fixtureNormal) as {
-    limits: {
-      name: string;
-      window: { duration: number; timeUnit: string };
-      detail: { used: number; limit: number };
-    }[];
-  };
-  const five = payload.limits.find((row) => row.name === "5h");
-  if (!five) throw new Error("fixture lost its 5h row");
-  five.window = { duration, timeUnit };
-  five.detail = { used, limit };
-  return JSON.stringify(payload);
-}
+import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
+import {
+  activate,
+  fixtureNormal,
+  jsonResponse,
+  payloadWithFiveHour,
+  selectModel,
+} from "./helpers.ts";
 
 describe("kimi-usage footer bar (public entry seam)", () => {
   let originalFetch: typeof globalThis.fetch;
@@ -167,6 +132,14 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.latestStatus()).toBeUndefined();
     expect(fake.fetchCalls).toHaveLength(1);
 
+    // Switching back inside the TTL redraws the cached bar without a request;
+    // only after the cache expires does the return trigger a fresh read (#3).
+    await selectModel(fake, "kimi-coding");
+    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.latestStatus()).toContain("5h");
+
+    fake.clock.advance(60_000);
+    await selectModel(fake, "anthropic");
     await selectModel(fake, "kimi-coding");
     expect(fake.fetchCalls).toHaveLength(2);
     expect(fake.latestStatus()).toContain("5h");
@@ -182,12 +155,13 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.statuses).toHaveLength(0);
   });
 
-  it("refreshes the bar when the agent settles", async () => {
+  it("refreshes the bar when the agent settles past the TTL", async () => {
     const fake = makeFakePi({
       responses: [jsonResponse(fixtureNormal), jsonResponse(payloadWithFiveHour(70, 100))],
     });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
+    fake.clock.advance(60_000); // settled inside the TTL would not re-read (#3)
     await fake.emit("agent_settled", { aborted: false });
 
     // Second read: 30% remaining -> 2 cells, warning.
