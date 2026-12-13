@@ -11,6 +11,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "typescript": "^7.0.2",
+    "vite-plus": "1.6.0",
     "vitest": "^5.1.2"
   },
   "devEngines": {
@@ -19,11 +20,5 @@
       "version": "12.28.0",
       "onFail": "download"
     }
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [],
-    "neverBuiltDependencies": [
-      "protobufjs"
-    ]
   }
 }

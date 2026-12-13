@@ -1,12 +1,17 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createKimiUsageExtension } from "../src/kimi-usage.ts";
-import { makeFakePi, type FakePi } from "./fake-pi.ts";
+import { CLOCK_START, makeFakePi, type FakePi } from "./fake-pi.ts";
 
 const fixtureNormal = readFileSync(
   new URL("./fixtures/usages-normal.json", import.meta.url),
   "utf8",
 );
+
+/** Activate the extension on the fake pi, wired to its fake fetch and fake clock. */
+function activate(fake: FakePi): void {
+  createKimiUsageExtension({ fetch: fake.fetch, now: fake.clock.now })(fake.api);
+}
 
 /** Set the active model and fire model_select (the event pi emits on model changes). */
 async function selectModel(fake: FakePi, provider: string, id = "model"): Promise<void> {
@@ -52,20 +57,20 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
   it("fetches the usage endpoint with the bearer token on session start", async () => {
     const fake = makeFakePi({ responses: [jsonResponse(fixtureNormal)] });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(1);
     expect(fake.fetchCalls[0]?.url).toBe("https://api.kimi.com/coding/v1/usages");
     expect(fake.fetchCalls[0]?.method).toBe("GET");
     expect(fake.fetchCalls[0]?.headers["authorization"]).toBe("Bearer fake-token-1");
+    // Dedicated status key for every setStatus call.
+    expect(fake.statuses.every((s) => s.key === "kimi-usage")).toBe(true);
   });
 
   it("renders the 5h bar after the first successful read", async () => {
     const fake = makeFakePi({ responses: [jsonResponse(fixtureNormal)] });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
 
     // Nothing before the first successful read.
     expect(fake.statuses).toHaveLength(0);
@@ -83,8 +88,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
       auth: { headers: { authorization: "Bearer hdr-token-2" } },
       responses: [jsonResponse(fixtureNormal)],
     });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(1);
@@ -93,8 +97,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
   it("does nothing while the active model is not kimi-coding", async () => {
     const fake = makeFakePi({ provider: "anthropic" });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(0);
@@ -103,8 +106,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
   it("does nothing when provider auth cannot be resolved", async () => {
     const fake = makeFakePi({ auth: undefined });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(0);
@@ -125,8 +127,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     ];
     for (const [used, expected] of cases) {
       const fake = makeFakePi({ responses: [jsonResponse(payloadWithFiveHour(used, 100))] });
-      const extend = createKimiUsageExtension({ fetch: fake.fetch });
-      extend(fake.api);
+      activate(fake);
       await fake.emit("session_start", { reason: "startup" });
       expect(fake.latestStatus(), `used=${String(used)}`).toBe(expected);
     }
@@ -136,8 +137,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     const fake = makeFakePi({
       responses: [jsonResponse(payloadWithFiveHour(30, 100, "TIME_UNIT_MINUTE", 300))],
     });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     // 70% remaining -> 4 cells, accent.
@@ -148,8 +148,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     const payload = JSON.parse(fixtureNormal) as { limits: unknown[] };
     payload.limits = payload.limits.filter((row) => (row as { name: string }).name !== "5h");
     const fake = makeFakePi({ responses: [jsonResponse(JSON.stringify(payload))] });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(1);
@@ -160,8 +159,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     const fake = makeFakePi({
       responses: [jsonResponse(fixtureNormal), jsonResponse(fixtureNormal)],
     });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     expect(fake.latestStatus()).toContain("5h");
 
@@ -176,8 +174,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
   it("does nothing without a UI (no fetch, no status)", async () => {
     const fake = makeFakePi({ hasUI: false });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     await fake.emit("agent_settled", { aborted: false });
 
@@ -189,8 +186,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     const fake = makeFakePi({
       responses: [jsonResponse(fixtureNormal), jsonResponse(payloadWithFiveHour(70, 100))],
     });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     await fake.emit("agent_settled", { aborted: false });
 
@@ -199,10 +195,27 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.latestStatus()).toBe("<<dim:[>><<warning:##>><<dim:----]•5h>>");
   });
 
+  it("times reads and status updates on the injected clock", async () => {
+    const fake = makeFakePi({
+      responses: [jsonResponse(fixtureNormal), jsonResponse(fixtureNormal)],
+    });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" });
+    expect(fake.fetchCalls[0]?.at).toBe(CLOCK_START);
+    expect(fake.statuses[0]?.at).toBe(CLOCK_START);
+
+    fake.clock.advance(90_000);
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.fetchCalls[1]?.at).toBe(CLOCK_START + 90_000);
+    expect(fake.statuses.at(-1)?.at).toBe(CLOCK_START + 90_000);
+
+    // The fake clock is the only time source: nothing advanced on its own.
+    expect(fake.clock.now()).toBe(CLOCK_START + 90_000);
+  });
+
   it("keeps quiet when the network call fails", async () => {
     const fake = makeFakePi({ responses: [new Error("network down")] });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(1);
@@ -211,8 +224,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
   it("keeps quiet when the response is not ok", async () => {
     const fake = makeFakePi({ responses: [new Response("nope", { status: 500 })] });
-    const extend = createKimiUsageExtension({ fetch: fake.fetch });
-    extend(fake.api);
+    activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.statuses).toHaveLength(0);
@@ -225,8 +237,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
       return jsonResponse(fixtureNormal);
     }) as typeof globalThis.fetch;
     const fake = makeFakePi();
-    const extend = createKimiUsageExtension();
-    extend(fake.api);
+    createKimiUsageExtension({ now: fake.clock.now })(fake.api);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(calls).toEqual(["https://api.kimi.com/coding/v1/usages"]);

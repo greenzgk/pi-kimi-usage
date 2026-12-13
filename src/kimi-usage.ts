@@ -1,8 +1,9 @@
 /**
  * pi-kimi-usage - show the Kimi Code 5-hour usage window in the pi status bar.
  *
- * Ticket 2 scope: extension scaffold + fake-pi test harness + footer 5h bar.
- * Refresh policy / TTL / single-flight / timeout: ticket 3.
+ * Ticket 2 scope: extension scaffold + fake-pi test harness + footer 5h bar +
+ * full wire-format parsing behind the public entry (cached read for the later
+ * panel). Refresh policy / TTL / single-flight / timeout: ticket 3.
  * Error state + model-switch gating hardening: ticket 4.
  * Region fallback (api.kimi.ai sticky host): ticket 5.
  * /kimi-usage detail panel: tickets 6-7.
@@ -10,9 +11,9 @@
  * Design notes:
  * - Single buildless TS module, intended to be symlinked into ~/.pi/agent/extensions/.
  * - All configuration lives in the constants block below.
- * - Full wire-format parsing (all windows, summary, boosterWallet) lands behind this
- *   same public entry seam in ticket 3; ticket 2 validates the response shape and
- *   extracts only the 5h window.
+ * - parseUsagePayload() normalizes the whole /coding/v1/usages payload
+ *   ({ summary, windows[], boosterCents? }); the footer only renders the 5h
+ *   window, while the full parsed read stays cached for the ticket 6-7 panel.
  * - pi theme tokens have no literal "yellow"/"red": the spec colors map to the
  *   "warning" and "error" theme tokens (rendered yellow/red by the default theme).
  */
@@ -28,77 +29,164 @@ const FOOTER_CELLS = 6;
 const ACCENT_ABOVE = 50;
 const ERROR_BELOW = 20;
 const LABEL_5H = "5h";
-/** A 5-hour window may arrive as TIME_UNIT_HOUR/5 or TIME_UNIT_MINUTE/300. */
-const FIVE_HOURS_MINUTES = 300;
+/** Booster balance is fixed-point: 1e6 units per cent. */
+const FIXED_POINT_CENTS = 1_000_000;
 
-// -------------------------------------------------------------- wire response --
-interface UsageWindowJson {
-  name?: unknown;
-  duration?: unknown;
-  timeUnit?: unknown;
-}
+// ------------------------------------------------------------- parsed model ---
+export type UsageUnit = "minute" | "hour" | "day" | "week";
 
-interface UsageDetailJson {
-  used?: unknown;
-  limit?: unknown;
-  resetTime?: unknown;
-}
-
-interface UsageLimitJson {
-  window?: UsageWindowJson;
-  detail?: UsageDetailJson;
-}
-
-interface UsagePayloadJson {
-  limits?: unknown;
-}
-
-/** Parsed 5h view (the full UsageWindow model, incl. resetAt, is ticket 3). */
-interface FiveHourView {
+/** One normalized usage window (spec reader contract). */
+export interface UsageWindow {
+  name?: string;
+  duration: number;
+  unit: UsageUnit;
+  used: number;
+  limit: number;
   remainingPercent: number;
+  resetAt?: string;
 }
 
-function nonnegativeInt(v: unknown): number | undefined {
-  if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.trunc(v);
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+/** Full normalized read: summary window, per-limit windows, booster balance. */
+export interface UsageRead {
+  summary: UsageWindow | null;
+  windows: UsageWindow[];
+  boosterCents?: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function integer(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return Math.trunc(parsed);
   }
   return undefined;
 }
 
-/** True when this limit row is the 5-hour window (hour/5 or minute/300 spellings). */
-function isFiveHourRow(w: UsageWindowJson): boolean {
-  const duration = nonnegativeInt(w.duration);
-  if (duration === undefined) return false;
-  const unit = typeof w.timeUnit === "string" ? w.timeUnit.toLowerCase() : "";
-  if (unit.includes("hour")) return duration === 5;
-  if (unit.includes("minute")) return duration === FIVE_HOURS_MINUTES;
-  return false;
+function nameFrom(value: Record<string, unknown>): string | undefined {
+  return typeof value.name === "string" && value.name !== "" ? value.name : undefined;
+}
+
+function resetAtFrom(value: Record<string, unknown>): string | undefined {
+  return typeof value.resetTime === "string" && value.resetTime !== ""
+    ? value.resetTime
+    : undefined;
+}
+
+/** "TIME_UNIT_HOUR" -> "hour"; anything else has no unit. */
+function normalizeUnit(value: unknown): UsageUnit | undefined {
+  switch (value) {
+    case "TIME_UNIT_MINUTE":
+      return "minute";
+    case "TIME_UNIT_HOUR":
+      return "hour";
+    case "TIME_UNIT_DAY":
+      return "day";
+    case "TIME_UNIT_WEEK":
+      return "week";
+    default:
+      return undefined;
+  }
+}
+
+/** Normalize {duration,timeUnit}; whole-hour minute spellings fold to hours. */
+function windowFrom(value: unknown): { duration: number; unit: UsageUnit } | undefined {
+  if (!isRecord(value)) return undefined;
+  const duration = integer(value.duration);
+  const unit = normalizeUnit(value.timeUnit);
+  if (duration === undefined || duration <= 0 || unit === undefined) return undefined;
+  if (unit === "minute" && duration >= 60 && duration % 60 === 0) {
+    return { duration: duration / 60, unit: "hour" };
+  }
+  return { duration, unit };
 }
 
 /**
- * Locate the 5h window and compute remaining percent (clamped to 0..100; a
- * non-positive limit reads as 0). Returns undefined when the payload is unusable
- * or carries no 5h window.
+ * One usage row -> UsageWindow. used/limit may arrive as numbers or numeric
+ * strings and are clamped to >= 0; a row missing both is dropped, as is a row
+ * without a usable window (UsageWindow requires duration + unit).
  */
-function parseFiveHour(payload: unknown): FiveHourView | undefined {
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-    return undefined;
+function usageRow(
+  detail: unknown,
+  name: string | undefined,
+  window: { duration: number; unit: UsageUnit } | undefined,
+): UsageWindow | null {
+  if (!isRecord(detail)) return null;
+  const used = integer(detail.used);
+  const limit = integer(detail.limit);
+  if (used === undefined && limit === undefined) return null;
+  if (window === undefined) return null;
+  const normUsed = Math.max(0, used ?? 0);
+  const normLimit = Math.max(0, limit ?? 0);
+  const remaining = Math.max(0, normLimit - normUsed);
+  const remainingPercent =
+    normLimit > 0 ? Math.min(100, Math.max(0, (remaining / normLimit) * 100)) : 0;
+  const row: UsageWindow = {
+    ...(name === undefined ? {} : { name }),
+    duration: window.duration,
+    unit: window.unit,
+    used: normUsed,
+    limit: normLimit,
+    remainingPercent,
+  };
+  const resetAt = resetAtFrom(detail);
+  if (resetAt !== undefined) row.resetAt = resetAt;
+  return row;
+}
+
+function fixedPointToCents(value: number): number {
+  const cents = value / FIXED_POINT_CENTS;
+  if (cents > 0 && cents < 1) return 1;
+  return Math.round(cents);
+}
+
+/** Booster wallet -> remaining balance in cents; undefined when there is none. */
+function boosterCentsFrom(wallet: unknown): number | undefined {
+  if (!isRecord(wallet) || !isRecord(wallet.balance)) return undefined;
+  if (wallet.balance.type !== "BOOSTER") return undefined;
+  const amount = integer(wallet.balance.amount);
+  if (amount === undefined || amount <= 0) return undefined;
+  const amountLeft = integer(wallet.balance.amountLeft);
+  return amountLeft === undefined ? 0 : fixedPointToCents(amountLeft);
+}
+
+/**
+ * Normalize the /coding/v1/usages wire payload into the reader contract.
+ * Returns null when the payload is not an object at all (unusable response body).
+ * Quirks kept deliberately (they are what the endpoint sends): numeric strings
+ * coerce, whole-hour minute windows fold to hours, and a summary row without a
+ * usable window is treated as the default 1-week window.
+ */
+export function parseUsagePayload(payload: unknown): UsageRead | null {
+  if (!isRecord(payload)) return null;
+
+  let summary: UsageWindow | null = null;
+  if (isRecord(payload.usage)) {
+    summary = usageRow(
+      payload.usage,
+      nameFrom(payload.usage),
+      windowFrom(payload.usage.window) ?? { duration: 1, unit: "week" },
+    );
   }
-  const limits = (payload as UsagePayloadJson).limits;
-  if (!Array.isArray(limits)) return undefined;
-  for (const row of limits as UsageLimitJson[]) {
-    const w = row?.window;
-    if (!w || !isFiveHourRow(w)) continue;
-    const used = nonnegativeInt(row?.detail?.used);
-    const limit = nonnegativeInt(row?.detail?.limit);
-    if (used === undefined || limit === undefined) continue;
-    const remaining = Math.max(0, limit - used);
-    const pct = limit > 0 ? Math.min(100, Math.max(0, (remaining / limit) * 100)) : 0;
-    return { remainingPercent: pct };
+
+  const windows: UsageWindow[] = [];
+  if (Array.isArray(payload.limits)) {
+    for (const item of payload.limits as unknown[]) {
+      if (!isRecord(item)) continue;
+      const row = usageRow(item.detail, nameFrom(item), windowFrom(item.window));
+      if (row !== null) windows.push(row);
+    }
   }
-  return undefined;
+
+  const boosterCents = boosterCentsFrom(payload.boosterWallet);
+  return {
+    summary,
+    windows,
+    ...(boosterCents === undefined ? {} : { boosterCents }),
+  };
 }
 
 // --------------------------------------------------------------- footer render --
@@ -146,28 +234,22 @@ function bearerToken(apiKey: string | undefined, headers: unknown): string | und
   return raw.toLowerCase().startsWith("bearer ") ? raw.slice(7).trim() : raw;
 }
 
-function normalizeHost(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-    return url.origin;
-  } catch {
-    return undefined;
-  }
-}
-
 // ------------------------------------------------------------------ extension --
 export interface KimiUsageExtensionDeps {
   /** Injectable fetch for tests; defaults to global fetch. */
   fetch?: typeof globalThis.fetch;
+  /** Controllable clock (epoch ms) for TTL/refresh timing tests; defaults to Date.now. */
+  now?: () => number;
 }
 
 export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
   const doFetch = deps.fetch;
+  const now = deps.now ?? ((): number => Date.now());
 
   return function kimiUsageExtension(pi: ExtensionAPI): void {
     let lastKimiActive = false;
+    /** Last successful read: full parsed payload + clock stamp. Panel (#6/#7) reads this. */
+    let lastRead: { usage: UsageRead; readAt: number } | undefined;
 
     const refresh = async (ctx: ExtensionContext): Promise<void> => {
       if (!ctx.hasUI) return;
@@ -180,13 +262,13 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
       const authResult = await ctx.modelRegistry.getProviderAuth(PROVIDER_ID);
       if (!authResult) return; // ticket 4: signed-out / re-auth notification
-      const bearer = bearerToken(authResult.auth?.apiKey, authResult.auth?.headers);
+      const bearer = bearerToken(authResult.auth.apiKey, authResult.auth.headers);
       if (!bearer) return; // ticket 4: error state
 
-      const host = normalizeHost(authResult.auth?.baseUrl) ?? PRIMARY_HOST;
+      // Host is pinned to PRIMARY_HOST; host/fallback selection is ticket 5.
       let response: Response;
       try {
-        response = await (doFetch ?? fetch)(host + USAGE_PATH, {
+        response = await (doFetch ?? fetch)(PRIMARY_HOST + USAGE_PATH, {
           method: "GET",
           headers: { authorization: `Bearer ${bearer}` },
         });
@@ -201,15 +283,21 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       } catch {
         return;
       }
-      const view = parseFiveHour(payload);
-      if (!view) return;
-      ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, view.remainingPercent));
+      const usage = parseUsagePayload(payload);
+      if (usage === null) return;
+      lastRead = { usage, readAt: now() };
+
+      const five = lastRead.usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
+      if (five === undefined) return;
+      ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
     };
 
     pi.on("session_start", (_event, ctx) => void refresh(ctx));
+    // Switching TO kimi-coding must produce a bar (first read has to happen
+    // somewhere other than session_start); #3 layers the TTL/single-flight
+    // refresh policy on top of these triggers.
     pi.on("model_select", (_event, ctx) => void refresh(ctx));
-    // Ticket 3 wires this to the real refresh policy (TTL/single-flight); ticket 2
-    // keeps the bar fresh once the model settles a turn.
+    // Same: trigger now, throttling policy in #3.
     pi.on("agent_settled", (_event, ctx) => void refresh(ctx));
   };
 }
