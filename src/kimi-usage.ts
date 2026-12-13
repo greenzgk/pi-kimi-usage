@@ -65,6 +65,40 @@ const PANEL_TITLE = "Kimi usage";
 const PANEL_UNAVAILABLE = "usage unavailable";
 /** Row template from the spec story - "name -> bar ->  85%" with literal arrow separators. */
 const PANEL_SEPARATOR = " → ";
+/** Panel (#7): reset column word, and the threshold AT which the date form starts ("resets Mon D"). */
+const RESET_WORD = "resets";
+const RESET_DATE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+/** English month abbreviations for the date form - the UI language is English, and this keeps the label locale-independent. */
+const MONTH_ABBREVIATIONS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+/** Panel (#7): booster wallet line, e.g. "booster 12.34 USD". */
+const BOOSTER_WORD = "booster";
+const BOOSTER_CURRENCY = "USD";
+/**
+ * Panel (#7): mapped failure cause rows, shown in place of the generic
+ * "usage unavailable". Only the causes the API contract names get a row:
+ * 401 (auth rejected), 402/403 (quota/entitlement), transport failure.
+ * Everything else - other non-2xx (500 and friends), an unreadable or
+ * non-usage body, a read past the deadline, an abandoned read - stays
+ * GENERIC: inventing "server error"/"timeout" wording would over-claim what
+ * a failed read actually distinguishes (a slow success and a slow failure
+ * look identical to us), and the footer already carries every failure.
+ */
+const CAUSE_LOGIN = "login required";
+const CAUSE_QUOTA = "quota unavailable";
+const CAUSE_NETWORK = "network unreachable";
 /** Derived window label when the payload has no name: duration + unit suffix (45m, 5h, 30d, 1w). */
 const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
@@ -319,27 +353,86 @@ function panelBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: numb
 }
 
 /**
+ * The row's reset column (#7), computed against the injected clock and rendered
+ * with LOCAL Date methods on the epoch instant - documented decision: the user
+ * wall clock wins over whatever zone the API stamps (the test suite pins
+ * process.env.TZ, so expectations stay host-independent). Under 24h away:
+ * "resets HH:MM", zero-padded 24h clock. From 24h: "resets Mon D" - exactly
+ * 24h away belongs to the DATE form (inclusive boundary, pinned by tests).
+ * Absent or unparsable resetTime: no column at all. A resetTime already past
+ * counts as "under 24h away" and renders its clock form unchanged (the row
+ * shows what the API stamped; deciding the window actually reset is the
+ * payload's problem, not the panel's).
+ */
+function resetLabel(resetAt: string | undefined, nowMs: number): string | undefined {
+  if (resetAt === undefined) return undefined;
+  const resetMs = Date.parse(resetAt);
+  if (!Number.isFinite(resetMs)) return undefined;
+  const when = new Date(resetMs);
+  if (resetMs - nowMs >= RESET_DATE_THRESHOLD_MS) {
+    return `${RESET_WORD} ${MONTH_ABBREVIATIONS[when.getMonth()]} ${when.getDate()}`;
+  }
+  const hh = String(when.getHours()).padStart(2, "0");
+  const mm = String(when.getMinutes()).padStart(2, "0");
+  return `${RESET_WORD} ${hh}:${mm}`;
+}
+
+/**
+/**
+ * Panel (#7): map a final refused HTTP status to its cause row. Only the
+ * contract-named statuses map; undefined means the generic row. 418 stays
+ * generic on purpose - a whimsical 4xx is not a named failure mode.
+ */
+function causeForStatus(status: number): string | undefined {
+  if (status === 401) return CAUSE_LOGIN;
+  if (status === 402 || status === 403) return CAUSE_QUOTA;
+  return undefined;
+}
+
+/**
+ * Booster wallet line (#7). boosterCents is INTEGER cents - the parser already
+ * converted the fixed-point balance and rounded any sub-cent remainder UP to
+ * one cent (fixedPointToCents) - so cents/100 printed with toFixed(2) is exact
+ * at cent scale and never re-rounds a fraction (documented rounding decision).
+ */
+function boosterLine(boosterCents: number): string {
+  return `${BOOSTER_WORD} ${(boosterCents / 100).toFixed(2)} ${BOOSTER_CURRENCY}`;
+}
+
+/**
  * Snapshot rows: title, then the summary row (the payload's monthly aggregate,
  * when present) and one row per limit window. Names are padStart-aligned to the
  * widest label and percents padStart(4), so mixed rows right-align:
- * "usage → ▰▰▱... →  88%". Zero-length runs still render (empty tag), matching
- * the footer's run rendering.
+ * "usage → ▰▰▱... →  88%". Rows carrying a usable resetAt get the reset column
+ * (#7): "... →  88% → resets 21:45". Zero-length runs still render (empty tag),
+ * matching the footer's run rendering.
  */
-function panelLines(theme: ExtensionContext["ui"]["theme"], usage: UsageRead): string[] {
+function panelLines(
+  theme: ExtensionContext["ui"]["theme"],
+  usage: UsageRead,
+  nowMs: number,
+): string[] {
   const rows = usage.summary === null ? usage.windows : [usage.summary, ...usage.windows];
   const nameWidth = rows.reduce((widest, row) => Math.max(widest, windowLabel(row).length), 0);
   return [
     PANEL_TITLE,
     ...rows.map((row) => {
       const percent = `${Math.round(row.remainingPercent)}%`;
+      const reset = resetLabel(row.resetAt, nowMs);
       return (
         windowLabel(row).padStart(nameWidth) +
         PANEL_SEPARATOR +
         panelBar(theme, row.remainingPercent) +
         PANEL_SEPARATOR +
-        percent.padStart(4)
+        percent.padStart(4) +
+        (reset === undefined ? "" : PANEL_SEPARATOR + reset)
       );
     }),
+    // Booster wallet line (#7): only for a positive balance; absent/zero shows
+    // no line at all (an empty wallet is not headroom worth reporting).
+    ...(usage.boosterCents !== undefined && usage.boosterCents > 0
+      ? [boosterLine(usage.boosterCents)]
+      : []),
   ];
 }
 
@@ -400,13 +493,24 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      */
     let footerError = false;
     /**
+     * Panel (#7): display text of the failure cause for the LATEST failed
+     * read, set alongside footerError by failFooter and cleared by any
+     * success. Undefined for unmapped failures - the panel then renders the
+     * generic "usage unavailable". Like footerError it describes the latest
+     * outcome; the panel command always performs a read (force, #7), so a
+     * failed panel always shows the cause of THAT read, never an older one.
+     */
+    let failureCause: string | undefined;
+    /**
      * Single-flight marker (#3): set for the whole read operation (auth + fetch +
      * parse) so concurrent triggers start no second request. Cleared when the
      * read finishes; a past-deadline read is abandoned by the next trigger, which
      * aborts its controller and clears this record. Late completions of an
      * abandoned read are ignored via the token guard (no stale cache/render).
      */
-    let inflight: { token: object; startedAt: number; controller: AbortController } | undefined;
+    let inflight:
+      | { token: object; startedAt: number; controller: AbortController; done: Promise<void> }
+      | undefined;
     /** Start time of the last read attempt, success OR failure (#3 story 7). */
     let lastAttemptAt: number | undefined;
     /**
@@ -432,8 +536,9 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * cache - the gate already counts this attempt (lastAttemptAt was set at
      * its start), so a failed read cannot re-trigger or bypass the throttle.
      */
-    const failFooter = (ctx: ExtensionContext): void => {
+    const failFooter = (ctx: ExtensionContext, cause?: string): void => {
       footerError = true;
+      failureCause = cause; // #7: panel display text; undefined keeps the generic row
       renderFooterError(ctx);
     };
 
@@ -455,18 +560,24 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
     /**
      * Policy-gated read (#3/#4/#5) shared by the event triggers and the panel
-     * command (#6). panel=true flips two things: the kimi-model entry gate is
-     * skipped (the panel resolves kimi auth directly, so it works while any
-     * model is active), and the footer-only convenience renders - the
-     * last-outcome re-render of a suppressed trigger and the fresh-cache
-     * re-render - are skipped: the command handler renders the panel from the
-     * resulting state instead. Real renders (this read's own success/failure)
-     * still update the footer, whose own kimi gate keeps a panel read under a
-     * foreign model from touching it.
+     * command. force=true is reserved for the user-initiated command (#7):
+     * the kimi-model entry gate is skipped (the command resolves kimi auth
+     * directly, so it works while any model is active), and BOTH throttle
+     * gates - the attempt window and the result TTL - are BYPASSED: a user
+     * typing /kimi-usage asked for the current number, so the command always
+     * performs the exchange. Decision (#7): when a read is already in flight,
+     * a forced call JOINS it (awaits its completion) instead of queueing a
+     * second request - single-flight stays single. The forced read still
+     * stamps lastAttemptAt, so the window keeps bounding every OTHER trigger
+     * after it. A forced call renders no footer convenience output of its
+     * own: the command handler renders the panel from the resulting state.
+     * Real renders (a read's own success/failure) still update the footer,
+     * whose own kimi gate keeps a forced read under a foreign model from
+     * touching it.
      */
-    const refresh = async (ctx: ExtensionContext, panel = false): Promise<void> => {
+    const refresh = async (ctx: ExtensionContext, force = false): Promise<void> => {
       if (!ctx.hasUI) return;
-      if (!panel) {
+      if (!force) {
         if (ctx.model?.provider !== PROVIDER_ID) {
           if (lastKimiActive) ctx.ui.setStatus(STATUS_KEY, undefined);
           lastKimiActive = false;
@@ -477,11 +588,13 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
       if (inflight !== undefined) {
         if (!pastDeadline(inflight.startedAt)) {
-          // Someone else already reads: no second request. The last outcome
-          // (broken bar, or the fresh success bar) is re-rendered so a model
-          // switch shows the right bar immediately. A panel trigger renders
-          // nothing here: the command handler decides from cache/inflight state (#6).
-          if (!panel) renderLastOutcome(ctx);
+          // Someone else already reads: no second request. A forced command
+          // call (#7) joins that read - the panel renders its outcome once it
+          // lands. An automatic trigger re-renders the last outcome (broken
+          // bar, or the fresh success bar) so a model switch shows the right
+          // bar immediately, then returns.
+          if (force) await inflight.done;
+          else renderLastOutcome(ctx);
           return;
         }
         // Past the 15s deadline: abandon it - abandoning IS the read failing
@@ -493,26 +606,29 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         inflight.controller.abort();
         inflight = undefined;
         footerError = true;
+        failureCause = undefined; // an abandoned read is unmappable: generic row
       }
 
-      // Attempt gate: at most one read per TTL since the last attempt START,
-      // counted even when that attempt failed - a failing API (401, DNS) must
-      // not turn every trigger into a fresh request. The suppressed trigger
-      // still re-renders the last outcome (#4: error bar after a failure).
-      if (lastAttemptAt !== undefined && now() - lastAttemptAt < REFRESH_TTL_MS) {
-        if (!panel) renderLastOutcome(ctx);
-        return;
-      }
-      // Result TTL: a successful read younger than 60s is rendered, no request
-      // (reachable when the attempt gate is open but the cache is still fresh).
-      // A failure always outranks the cache; footerError + a fresh success
-      // cache is in fact unreachable (attempts are >= TTL apart, so the cache
-      // of the read before a failed attempt has aged out), but the guard keeps
-      // the error state first regardless.
-      const cached = footerError ? undefined : freshRead();
-      if (cached !== undefined) {
-        if (!panel) renderFooterFromRead(ctx, cached);
-        return;
+      if (!force) {
+        // Attempt gate: at most one read per TTL since the last attempt START,
+        // counted even when that attempt failed - a failing API (401, DNS) must
+        // not turn every trigger into a fresh request. The suppressed trigger
+        // still re-renders the last outcome (#4: error bar after a failure).
+        if (lastAttemptAt !== undefined && now() - lastAttemptAt < REFRESH_TTL_MS) {
+          renderLastOutcome(ctx);
+          return;
+        }
+        // Result TTL: a successful read younger than 60s is rendered, no request
+        // (reachable when the attempt gate is open but the cache is still fresh).
+        // A failure always outranks the cache; footerError + a fresh success
+        // cache is in fact unreachable (attempts are >= TTL apart, so the cache
+        // of the read before a failed attempt has aged out), but the guard keeps
+        // the error state first regardless.
+        const cached = footerError ? undefined : freshRead();
+        if (cached !== undefined) {
+          renderFooterFromRead(ctx, cached);
+          return;
+        }
       }
 
       // The whole operation (auth + fetch + parse) is the single flight: marked
@@ -521,22 +637,31 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       const startedAt = now();
       lastAttemptAt = startedAt;
       const controller = new AbortController();
-      inflight = { token, startedAt, controller };
+      // #7: forced command calls await this to JOIN the read; resolved in the
+      // finally below (also when abandoned), so every joiner wakes exactly once.
+      let finishRead = (): void => {};
+      const done = new Promise<void>((resolve) => {
+        finishRead = resolve;
+      });
+      inflight = { token, startedAt, controller, done };
       /** True once a later trigger has abandoned this run (or a new one owns the slot). */
       const abandoned = (): boolean => inflight?.token !== token;
       try {
         const authResult = await ctx.modelRegistry.getProviderAuth(PROVIDER_ID);
         if (abandoned()) return; // abandoned; already counted failed
         // #4: signed-out / broken provider auth - the read failed before any
-        // network call. The panel (#7) names this 'login required'; the
-        // footer contract is lossy, so it just shows the broken bar.
+        // network call. Decision (#7): BOTH auth shapes map to 'login required' -
+        // an unresolved provider auth and a resolved-but-bearer-less one are the
+        // same user story (pi cannot sign a Kimi request), and the #4 comment
+        // here already named this the panel's 'login required' case. The footer
+        // contract stays lossy: broken bar either way.
         if (!authResult) {
-          failFooter(ctx);
+          failFooter(ctx, CAUSE_LOGIN);
           return;
         }
         const bearer = bearerToken(authResult.auth.apiKey, authResult.auth.headers);
         if (!bearer) {
-          failFooter(ctx); // #4: resolved auth carries no usable bearer
+          failFooter(ctx, CAUSE_LOGIN); // #4/#7: resolved auth carries no usable bearer
           return;
         }
 
@@ -556,7 +681,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           response = await sendTo(host);
         } catch {
           if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-          failFooter(ctx); // #4: transport failure - the read failed
+          failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
           return;
         }
         if (abandoned()) return; // superseded: the newer attempt owns the footer
@@ -576,16 +701,18 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             response = await sendTo(host);
           } catch {
             if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-            failFooter(ctx); // #4: transport failure - the read failed
+            failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
             return;
           }
           if (abandoned()) return; // superseded: the newer attempt owns the footer
           // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read -
-          // here that means BOTH hosts refused. The per-status reason mapping
-          // lives in the panel (#7); the footer stays lossy, so every refused
-          // status renders the same broken bar.
+          // here that means BOTH hosts refused. Decision (#7): the cause shown
+          // is the FINAL answer of the exchange (this response's status), so
+          // primary 401 + fallback 402 reports 'quota unavailable' - the last
+          // answer is what the user would act on. The footer stays lossy, so
+          // every refused status still renders the same broken bar.
           if (!response.ok) {
-            failFooter(ctx);
+            failFooter(ctx, causeForStatus(response.status));
             return;
           }
         }
@@ -615,25 +742,32 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         lastRead = { usage, readAt: now() };
         preferredHost = host; // #5: the host that answered is now the sticky one
         footerError = false; // a success replaces the failure (see footerError)
+        failureCause = undefined; // #7: no stale cause survives a success
         renderFooterFromRead(ctx, usage);
       } finally {
         if (inflight?.token === token) inflight = undefined;
+        finishRead(); // wake every joiner of this read (#7)
       }
     };
 
     // ------------------------------------------------------------- panel (#6) ---
     /**
-     * Snapshot panel visibility. Documented decisions (#6):
-     * - The command handler AWAITS refresh(ctx, true): a fresh cached read
-     *   renders immediately without a request; an expired cache re-reads under
-     *   the shared policy and renders ONLY when the read lands - an open or
-     *   absent panel is never pre-filled with stale data, and there is no
-     *   loading row. Once shown, the panel is a static snapshot: reads that
-     *   complete later update the footer only, never this widget.
-     * - Invoking while a read is in flight with nothing cached: silent no-op -
-     *   no second request, no widget (the footer already reflects the attempt).
-     * - A failed read shows the minimal title + "usage unavailable" rows;
-     *   expired stale data is NOT shown on failure (honest over stale).
+     * Snapshot panel visibility. Documented decisions (#6, amended by #7):
+     * - The command handler AWAITS refresh(ctx, true) - a FORCED read (#7):
+     *   every show performs the exchange, bypassing the attempt window and
+     *   the result TTL (the typed command IS the cache-buster), and renders
+     *   ONLY when the read lands - an open or absent panel is never pre-filled
+     *   with stale data, and there is no loading row. Once shown, the panel
+     *   is a static snapshot: reads that complete later update the footer
+     *   only, never this widget.
+     * - Invoking while a read is in flight (#7): the command JOINS that read
+     *   (awaits it, no second request) and renders its outcome - superseding
+     *   #6's silent no-op: a user asking deserves the answer the running read
+     *   produces, not silence.
+     * - A failed read shows the title + a cause row (#7: 'login required',
+     *   'quota unavailable', 'network unreachable') or the generic
+     *   "usage unavailable"; expired stale data is NOT shown on failure
+     *   (honest over stale).
      */
     let panelVisible = false;
     const showPanel = (ctx: ExtensionContext, lines: string[]): void => {
@@ -655,14 +789,18 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           hidePanel(ctx); // re-invoking hides
           return;
         }
-        await refresh(ctx, true);
+        await refresh(ctx, true); // force (#7): always a fresh exchange, or join
         const cached = freshRead();
         if (cached !== undefined) {
-          showPanel(ctx, panelLines(ctx.ui.theme, cached));
+          showPanel(ctx, panelLines(ctx.ui.theme, cached, now()));
           return;
         }
-        if (inflight !== undefined) return; // a read is already running: stay silent
-        showPanel(ctx, [PANEL_TITLE, PANEL_UNAVAILABLE]);
+        // Defensive: only reachable if a past-deadline abandonment handed the
+        // slot to a newer read while we waited - that read's own outcome will
+        // render the footer; the panel says nothing yet.
+        if (inflight !== undefined) return;
+        // #7: mapped cause when the failed read names one, else the generic row.
+        showPanel(ctx, [PANEL_TITLE, failureCause ?? PANEL_UNAVAILABLE]);
       },
     });
 
