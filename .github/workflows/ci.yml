@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Sets up Node.js, pnpm and Vite Plus (runs vp install and caches dependencies).
+      - uses: voidzero-dev/setup-vp@v1.22.1
+        with:
+          node-version: "24"
+          cache: true
+      - run: vp check
+      # vp check does not type-check (https://viteplus.guide/guide/lint), so run tsc explicitly.
+      - run: vp exec tsc --noEmit
+      - run: vp test
