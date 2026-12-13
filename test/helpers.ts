@@ -50,8 +50,11 @@ export const BAR_30 = "<<dim:[>><<warning:##>><<dim:----]•5h>>";
 export const BAR_ERROR = "<<dim:[>><<error:??????>><<dim:]•5h>>";
 
 /** HTTP error fixture (#4): a response with `status` and an inert JSON body. */
-export function httpError(status: number): Response {
-  return new Response(JSON.stringify({ error: { message: "fake failure" } }), { status });
+export function httpError(
+  status: number,
+  body = JSON.stringify({ error: { message: "fake failure" } }),
+): Response {
+  return new Response(body, { status });
 }
 
 /** Mirror of REFRESH_TTL_MS: advancing this far closes every prior gate window. */
@@ -82,3 +85,33 @@ export function payloadWithFiveHour(
   five.detail = { used, limit };
   return JSON.stringify(payload);
 }
+
+/** Panel title - mirrors PANEL_TITLE in src; one source for both panel test files (#8 tidy). */
+export const TITLE = "Kimi usage";
+
+/**
+ * One panel row exactly as rendered: name padStart(width) -> " -> " -> 20-cell
+ * bar -> " -> " -> percent padStart(4) -> optional " -> resets ..." column. The
+ * fake theme tags colors (see fake-pi fg). Shared by usage-panel.test.ts and
+ * panel-details.test.ts (#8 tidy: it was duplicated between them).
+ */
+export function row(
+  label: string,
+  width: number,
+  role: string,
+  fill: number,
+  pct: string,
+  reset?: string,
+): string {
+  return (
+    `${label.padStart(width)} → ` +
+    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
+    (reset === undefined ? "" : ` → ${reset}`)
+  );
+}
+
+/** The two region hosts' full usage URLs - one source for the host pins (#8 tidy). */
+export const PRIMARY_URL = "https://api.kimi.com/coding/v1/usages";
+export const FALLBACK_URL = "https://api.kimi.ai/coding/v1/usages";
+/** Authorization header the fake's default auth (apiKey "fake-token-1") produces. */
+export const FAKE_BEARER = "Bearer fake-token-1";

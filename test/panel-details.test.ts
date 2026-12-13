@@ -11,9 +11,16 @@
  */
 import { describe, expect, it } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
-import { activate, BAR_ERROR, httpError, jsonResponse } from "./helpers.ts";
-
-const TITLE = "Kimi usage";
+import {
+  activate,
+  BAR_85,
+  BAR_ERROR,
+  fixtureNormal,
+  httpError,
+  jsonResponse,
+  row,
+  TITLE,
+} from "./helpers.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -22,25 +29,6 @@ const DAY = 24 * HOUR;
 /** An ISO stamp `offset` ms after the FakeClock epoch. */
 function at(offset: number): string {
   return new Date(CLOCK_START + offset).toISOString();
-}
-
-/**
- * One panel row exactly as rendered: name padStart(width) -> " -> " -> 20-cell
- * bar -> " -> " -> percent padStart(4) -> optional " -> resets ..." column.
- */
-function row(
-  label: string,
-  width: number,
-  role: string,
-  fill: number,
-  pct: string,
-  reset?: string,
-): string {
-  return (
-    `${label.padStart(width)} → ` +
-    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
-    (reset === undefined ? "" : ` → ${reset}`)
-  );
 }
 
 describe("panel reset column (public entry seam)", () => {
@@ -121,6 +109,29 @@ describe("panel reset column (public entry seam)", () => {
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
       row("edge", 4, "accent", 20, "100", "resets 23:59"),
+    ]);
+  });
+
+  it("renders a +02:00-stamped resetTime at its UTC clock time (documented: local methods on the parsed instant)", async () => {
+    // What "local" means here is the documented decision: resetLabel formats the
+    // PARSED epoch instant with LOCAL Date methods, and helpers.ts pins the suite
+    // to TZ=UTC - so the row shows UTC wall time, and the offset in the stamp is
+    // just how the instant was written. 12:00+02:00 IS 10:00Z: "resets 10:00".
+    const body = JSON.stringify({
+      limits: [
+        {
+          name: "tz",
+          window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+          detail: { used: 0, limit: 100, resetTime: "2026-12-13T12:00:00+02:00" },
+        },
+      ],
+    });
+    const fake = makeFakePi({ responses: [jsonResponse(body)] });
+    activate(fake);
+    await fake.invokeCommand("kimi-usage");
+    expect(fake.latestWidget()?.lines).toEqual([
+      TITLE,
+      row("tz", 2, "accent", 20, "100", "resets 10:00"),
     ]);
   });
 
@@ -307,15 +318,23 @@ describe("panel failure causes (public entry seam)", () => {
     expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
   });
 
-  it("uses the FINAL outcome of the fallback exchange: later status or success wins", async () => {
+  it("prefers mapped causes: final answer wins, else the first mapped cause (#8-C)", async () => {
     // primary 401, fallback 402: the exchange ended on quota, not login
     const mixed = await panelAfterFailure({ responses: [httpError(401), httpError(402)] });
     expect(mixed.lines).toEqual([TITLE, "quota unavailable"]);
-    // primary 401, fallback transport throw: the last hop was unreachable
+    // primary 401, fallback transport throw: the final answer is UNMAPPED, so
+    // the exchange's first mapped cause wins - the story the user can act on
+    // is the 401, not the second host's silence (#8-C inverted #7's literal
+    // 'last hop' reading for exactly this case).
     const lastThrow = await panelAfterFailure({
       responses: [httpError(401), new Error("socket hang up")],
     });
-    expect(lastThrow.lines).toEqual([TITLE, "network unreachable"]);
+    expect(lastThrow.lines).toEqual([TITLE, "login required"]);
+    // primary 500 (unmapped), fallback 403: the final answer names quota - it wins
+    const firstUnmapped = await panelAfterFailure({
+      responses: [httpError(500), httpError(403)],
+    });
+    expect(firstUnmapped.lines).toEqual([TITLE, "quota unavailable"]);
     // primary 500, fallback 200: success - the panel renders data, no cause row
     const body = JSON.stringify({
       limits: [
@@ -334,6 +353,12 @@ describe("panel failure causes (public entry seam)", () => {
       responses: [httpError(401), jsonResponse(body)],
     });
     expect(viaFallback.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
+    // primary 401, fallback 200-but-junk: the final answer is UNMAPPED like a
+    // transport throw, so the first mapped cause still names the story (#8-C
+    // - pre-fix this rendered the generic row).
+    const junk = new Response("not json at all", { status: 200 });
+    const junkFinal = await panelAfterFailure({ responses: [httpError(401), junk] });
+    expect(junkFinal.lines).toEqual([TITLE, "login required"]);
   });
 });
 
@@ -412,5 +437,47 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(4); // exchange ran again despite the window
     expect(fake.latestWidget()?.lines).toEqual([TITLE, "quota unavailable"]);
     expect(fake.latestStatus()).toBe(BAR_ERROR); // footer behavior on forced failure unchanged (#4)
+  });
+
+  it("renders the generic cause row when a joined read is abandoned and replaced while waiting (#8-A)", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" }); // read #1 in flight, nothing cached
+    const showing = fake.invokeCommand("kimi-usage"); // joins read #1
+    await fake.settle();
+    expect(fake.widgets).toHaveLength(0); // blocked on the read
+    fake.clock.advance(60_001); // past read #1's deadline AND the attempt window
+    await fake.emit("agent_settled"); // abandons #1; the open gate starts read #2
+    expect(fake.fetchCalls).toHaveLength(2); // read #2 owns the slot, still pending
+    await showing; // #1's abort woke the joiner - it must render an honest row,
+    // not vanish: the read it joined failed (abandoned) and a newer one is
+    // running. The abandonment records no cause (unmapped), so the joined
+    // read honestly renders the generic row - and crucially renders at all.
+    // exactly one render: the abandoned join itself stays silent
+    expect(fake.widgets).toHaveLength(1);
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
+  });
+
+  it("a turn that starts while a forced read is pending takes over the panel open (#8-B)", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    const showing = fake.invokeCommand("kimi-usage"); // forced read pending
+    await fake.settle();
+    expect(fake.fetchCalls).toHaveLength(1);
+    await fake.emit("agent_start", {}); // the user starts a turn while the panel waits
+    expect(fake.widgets).toHaveLength(0);
+    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    await showing;
+    // The read landed AFTER the turn began: showing it now would paint the
+    // panel mid-turn - exactly what agent_start hides. The footer takes it.
+    expect(fake.widgets).toHaveLength(0);
+    expect(fake.latestStatus()).toBe(BAR_85);
+    // the skip must not wedge the command: next time it works normally
+    const reShown = fake.invokeCommand("kimi-usage");
+    await fake.settle();
+    fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
+    await reShown;
+    expect(fake.widgets).toHaveLength(1);
+    expect(fake.latestWidget()?.lines?.[0]).toBe(TITLE);
   });
 });
