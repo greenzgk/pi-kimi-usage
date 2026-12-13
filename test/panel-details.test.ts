@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
-import { activate, jsonResponse } from "./helpers.ts";
+import { activate, BAR_ERROR, httpError, jsonResponse } from "./helpers.ts";
 
 const TITLE = "Kimi usage";
 
@@ -199,4 +199,113 @@ describe("panel booster line (public entry seam)", () => {
     ]);
   });
 });
+
+describe("panel failure causes (public entry seam)", () => {
+  /** Invoke /kimi-usage on a fresh instance and return the panel rows. */
+  async function panelAfterFailure(
+    options: Parameters<typeof makeFakePi>[0],
+  ): Promise<{ lines: string[]; fake: ReturnType<typeof makeFakePi> }> {
+    const fake = makeFakePi(options);
+    activate(fake);
+    await fake.invokeCommand("kimi-usage");
+    return { lines: fake.latestWidget()?.lines ?? [], fake };
+  }
+
+  it("maps 401 on both hosts to 'login required' and keeps the footer broken bar", async () => {
+    const { lines, fake } = await panelAfterFailure({
+      responses: [httpError(401), httpError(401)],
+    });
+    expect(lines).toEqual([TITLE, "login required"]);
+    expect(fake.fetchCalls).toHaveLength(2); // full fallback exchange, final cause wins
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+  });
+
+  it("maps 402 and 403 to 'quota unavailable'", async () => {
+    for (const status of [402, 403]) {
+      const { lines } = await panelAfterFailure({
+        responses: [httpError(status), httpError(status)],
+      });
+      expect(lines).toEqual([TITLE, "quota unavailable"]);
+    }
+  });
+
+  it("maps a transport throw to 'network unreachable' (single fetch, no transport fallback)", async () => {
+    const { lines, fake } = await panelAfterFailure({
+      responses: [new Error("connect ECONNREFUSED")],
+    });
+    expect(lines).toEqual([TITLE, "network unreachable"]);
+    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+  });
+
+  it("maps unresolved provider auth and a bearer-less auth to 'login required'", async () => {
+    const unresolved = await panelAfterFailure({ auth: undefined });
+    expect(unresolved.lines).toEqual([TITLE, "login required"]);
+    expect(unresolved.fake.fetchCalls).toHaveLength(0);
+    const noBearer = await panelAfterFailure({ auth: {} });
+    expect(noBearer.lines).toEqual([TITLE, "login required"]);
+    expect(noBearer.fake.fetchCalls).toHaveLength(0);
+  });
+
+  it("keeps unmapped causes generic: other non-2xx, unreadable body, non-usage body, past-deadline", async () => {
+    const generics: Parameters<typeof makeFakePi>[0][] = [
+      { responses: [httpError(500), httpError(500)] }, // other non-2xx after fallback
+      { responses: [new Response("<html>boom</html>", { status: 200 })] }, // body is not JSON
+      { responses: [jsonResponse("null")] }, // parses, but is not a usage object
+    ];
+    for (const options of generics) {
+      const { lines } = await panelAfterFailure(options);
+      expect(lines).toEqual([TITLE, "usage unavailable"]);
+    }
+    // past-deadline: the answer lands after the 15s exchange budget is spent
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    const showing = fake.invokeCommand("kimi-usage");
+    await fake.settle();
+    fake.clock.advance(15_001);
+    fake.fetchDeferreds[0]?.resolve(
+      jsonResponse(
+        JSON.stringify({
+          limits: [
+            {
+              name: "w",
+              window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+              detail: { used: 10, limit: 100 },
+            },
+          ],
+        }),
+      ),
+    );
+    await showing;
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
+  });
+
+  it("uses the FINAL outcome of the fallback exchange: later status or success wins", async () => {
+    // primary 401, fallback 402: the exchange ended on quota, not login
+    const mixed = await panelAfterFailure({ responses: [httpError(401), httpError(402)] });
+    expect(mixed.lines).toEqual([TITLE, "quota unavailable"]);
+    // primary 401, fallback transport throw: the last hop was unreachable
+    const lastThrow = await panelAfterFailure({
+      responses: [httpError(401), new Error("socket hang up")],
+    });
+    expect(lastThrow.lines).toEqual([TITLE, "network unreachable"]);
+    // primary 500, fallback 200: success - the panel renders data, no cause row
+    const body = JSON.stringify({
+      limits: [
+        {
+          name: "w",
+          window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+          detail: { used: 50, limit: 100 },
+        },
+      ],
+    });
+    const recovered = await panelAfterFailure({ responses: [httpError(500), jsonResponse(body)] });
+    expect(recovered.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
+    expect(recovered.fake.fetchCalls).toHaveLength(2);
+    // primary 401, fallback 200: re-login story resolves via the other host
+    const viaFallback = await panelAfterFailure({ responses: [httpError(401), jsonResponse(body)] });
+    expect(viaFallback.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
+  });
+});
+
 

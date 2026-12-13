@@ -205,18 +205,21 @@ describe("usage panel: row formatting (public entry seam)", () => {
     ]);
   });
 
-  it("shows a minimal unavailable row when the read fails (reasons belong to #7)", async () => {
+  it("shows the 'login required' cause row when provider auth is unresolved (#7 mapping)", async () => {
+    // ADAPTED for #7: #6 pinned this row as the generic 'usage unavailable';
+    // unresolved auth is now a NAMED cause - 'login required'. Everything else
+    // (#4 footer break, hide/re-show, zero network calls) is unchanged.
     const fake = makeFakePi({ auth: undefined });
     activate(fake);
     await fake.invokeCommand("kimi-usage");
     expect(fake.fetchCalls).toHaveLength(0);
-    expect(fake.latestWidget()?.lines).toEqual([TITLE, UNAVAILABLE]);
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "login required"]);
     expect(fake.latestStatus()).toBe(BAR_ERROR); // same failed read breaks the footer (#4)
     await fake.invokeCommand("kimi-usage"); // hide
     await fake.invokeCommand("kimi-usage"); // re-show within TTL: still no new request
     expect(fake.fetchCalls).toHaveLength(0);
     expect(fake.widgets).toHaveLength(3);
-    expect(fake.widgets[2]?.lines).toEqual([TITLE, UNAVAILABLE]);
+    expect(fake.widgets[2]?.lines).toEqual([TITLE, "login required"]);
   });
 
   it("degrades to a no-op without UI", async () => {

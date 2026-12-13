@@ -73,6 +73,19 @@ const MONTH_ABBREVIATIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "A
 /** Panel (#7): booster wallet line, e.g. "booster 12.34 USD". */
 const BOOSTER_WORD = "booster";
 const BOOSTER_CURRENCY = "USD";
+/**
+ * Panel (#7): mapped failure cause rows, shown in place of the generic
+ * "usage unavailable". Only the causes the API contract names get a row:
+ * 401 (auth rejected), 402/403 (quota/entitlement), transport failure.
+ * Everything else - other non-2xx (500 and friends), an unreadable or
+ * non-usage body, a read past the deadline, an abandoned read - stays
+ * GENERIC: inventing "server error"/"timeout" wording would over-claim what
+ * a failed read actually distinguishes (a slow success and a slow failure
+ * look identical to us), and the footer already carries every failure.
+ */
+const CAUSE_LOGIN = "login required";
+const CAUSE_QUOTA = "quota unavailable";
+const CAUSE_NETWORK = "network unreachable";
 /** Derived window label when the payload has no name: duration + unit suffix (45m, 5h, 30d, 1w). */
 const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
@@ -353,6 +366,17 @@ function resetLabel(resetAt: string | undefined, nowMs: number): string | undefi
 
 /**
 /**
+ * Panel (#7): map a final refused HTTP status to its cause row. Only the
+ * contract-named statuses map; undefined means the generic row. 418 stays
+ * generic on purpose - a whimsical 4xx is not a named failure mode.
+ */
+function causeForStatus(status: number): string | undefined {
+  if (status === 401) return CAUSE_LOGIN;
+  if (status === 402 || status === 403) return CAUSE_QUOTA;
+  return undefined;
+}
+
+/**
  * Booster wallet line (#7). boosterCents is INTEGER cents - the parser already
  * converted the fixed-point balance and rounded any sub-cent remainder UP to
  * one cent (fixedPointToCents) - so cents/100 printed with toFixed(2) is exact
@@ -456,6 +480,15 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      */
     let footerError = false;
     /**
+     * Panel (#7): display text of the failure cause for the LATEST failed
+     * read, set alongside footerError by failFooter and cleared by any
+     * success. Undefined for unmapped failures - the panel then renders the
+     * generic "usage unavailable". Like footerError it describes the latest
+     * outcome; the panel command always performs a read (force, #7), so a
+     * failed panel always shows the cause of THAT read, never an older one.
+     */
+    let failureCause: string | undefined;
+    /**
      * Single-flight marker (#3): set for the whole read operation (auth + fetch +
      * parse) so concurrent triggers start no second request. Cleared when the
      * read finishes; a past-deadline read is abandoned by the next trigger, which
@@ -488,8 +521,9 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * cache - the gate already counts this attempt (lastAttemptAt was set at
      * its start), so a failed read cannot re-trigger or bypass the throttle.
      */
-    const failFooter = (ctx: ExtensionContext): void => {
+    const failFooter = (ctx: ExtensionContext, cause?: string): void => {
       footerError = true;
+      failureCause = cause; // #7: panel display text; undefined keeps the generic row
       renderFooterError(ctx);
     };
 
@@ -549,6 +583,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         inflight.controller.abort();
         inflight = undefined;
         footerError = true;
+        failureCause = undefined; // an abandoned read is unmappable: generic row
       }
 
       // Attempt gate: at most one read per TTL since the last attempt START,
@@ -584,15 +619,18 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         const authResult = await ctx.modelRegistry.getProviderAuth(PROVIDER_ID);
         if (abandoned()) return; // abandoned; already counted failed
         // #4: signed-out / broken provider auth - the read failed before any
-        // network call. The panel (#7) names this 'login required'; the
-        // footer contract is lossy, so it just shows the broken bar.
+        // network call. Decision (#7): BOTH auth shapes map to 'login required' -
+        // an unresolved provider auth and a resolved-but-bearer-less one are the
+        // same user story (pi cannot sign a Kimi request), and the #4 comment
+        // here already named this the panel's 'login required' case. The footer
+        // contract stays lossy: broken bar either way.
         if (!authResult) {
-          failFooter(ctx);
+          failFooter(ctx, CAUSE_LOGIN);
           return;
         }
         const bearer = bearerToken(authResult.auth.apiKey, authResult.auth.headers);
         if (!bearer) {
-          failFooter(ctx); // #4: resolved auth carries no usable bearer
+          failFooter(ctx, CAUSE_LOGIN); // #4/#7: resolved auth carries no usable bearer
           return;
         }
 
@@ -612,7 +650,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           response = await sendTo(host);
         } catch {
           if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-          failFooter(ctx); // #4: transport failure - the read failed
+          failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
           return;
         }
         if (abandoned()) return; // superseded: the newer attempt owns the footer
@@ -632,16 +670,18 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             response = await sendTo(host);
           } catch {
             if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-            failFooter(ctx); // #4: transport failure - the read failed
+            failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
             return;
           }
           if (abandoned()) return; // superseded: the newer attempt owns the footer
           // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read -
-          // here that means BOTH hosts refused. The per-status reason mapping
-          // lives in the panel (#7); the footer stays lossy, so every refused
-          // status renders the same broken bar.
+          // here that means BOTH hosts refused. Decision (#7): the cause shown
+          // is the FINAL answer of the exchange (this response's status), so
+          // primary 401 + fallback 402 reports 'quota unavailable' - the last
+          // answer is what the user would act on. The footer stays lossy, so
+          // every refused status still renders the same broken bar.
           if (!response.ok) {
-            failFooter(ctx);
+            failFooter(ctx, causeForStatus(response.status));
             return;
           }
         }
@@ -671,6 +711,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         lastRead = { usage, readAt: now() };
         preferredHost = host; // #5: the host that answered is now the sticky one
         footerError = false; // a success replaces the failure (see footerError)
+        failureCause = undefined; // #7: no stale cause survives a success
         renderFooterFromRead(ctx, usage);
       } finally {
         if (inflight?.token === token) inflight = undefined;
@@ -718,7 +759,8 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           return;
         }
         if (inflight !== undefined) return; // a read is already running: stay silent
-        showPanel(ctx, [PANEL_TITLE, PANEL_UNAVAILABLE]);
+        // #7: mapped cause when the failed read names one, else the generic row.
+        showPanel(ctx, [PANEL_TITLE, failureCause ?? PANEL_UNAVAILABLE]);
       },
     });
 
