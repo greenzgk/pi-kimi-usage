@@ -12,9 +12,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 // All tunables: there is deliberately no user configuration - these constants are the config.
-/** Remaining-percent thresholds: >50 accent, 20 to 50 warning (yellow), below 20 error (red). */
-const ACCENT_ABOVE = 50;
-const ERROR_BELOW = 20;
+/** Used-percent thresholds: below 50 accent, 50 to 80 warning (yellow), above 80 error (red). */
+const ACCENT_BELOW = 50;
+const ERROR_ABOVE = 80;
 /** Bar widths in cells: the compact footer bar, and the panel's snapshot bars. */
 const FOOTER_CELLS = 6;
 const PANEL_CELLS = 20;
@@ -234,26 +234,34 @@ export function parseUsagePayload(payload: unknown): UsageRead | null {
   };
 }
 
-function fillColorRole(remainingPercent: number): "accent" | "warning" | "error" {
-  if (remainingPercent > ACCENT_ABOVE) return "accent";
+function fillColorRole(usedPercent: number): "accent" | "warning" | "error" {
+  if (usedPercent < ACCENT_BELOW) return "accent";
 
-  if (remainingPercent >= ERROR_BELOW) return "warning";
+  if (usedPercent <= ERROR_ABOVE) return "warning";
 
   return "error";
 }
 
-/** Count the filled cells for a remaining percent on a bar of `cells` cells, rounded and clamped. */
-function fillCells(remainingPercent: number, cells: number): number {
-  return Math.min(cells, Math.max(0, Math.round((remainingPercent / 100) * cells)));
+/** Flip the internally stored remaining share into the displayed used share; the UI always speaks used (CONTEXT.md: Used is the display metric). */
+function toUsed(remainingPercent: number): number {
+  return 100 - remainingPercent;
 }
 
-/** Frame the footer bar: dim bracket and 5h label around the fill and empty runs. */
+/** Count the filled cells for a percent on a bar of `cells` cells, rounded and clamped. */
+function fillCells(percent: number, cells: number): number {
+  return Math.min(cells, Math.max(0, Math.round((percent / 100) * cells)));
+}
+
+/** Frame the footer bar: dim 5h label and brackets around the fill and empty runs; the used percent trails the closing bracket when a reading exists, and is absent on the broken bar. */
 function footerFrame(
   theme: ExtensionContext["ui"]["theme"],
   fillRun: string,
   emptyRun: string,
+  percentText?: string,
 ): string {
-  return theme.fg("dim", "[") + fillRun + theme.fg("dim", emptyRun + "]•" + LABEL_5H);
+  const tail = percentText === undefined ? "]" : `] ${percentText}`;
+
+  return theme.fg("dim", LABEL_5H + " [") + fillRun + theme.fg("dim", emptyRun + tail);
 }
 
 /** Test whether the active model is Kimi; footer renders gate on this so a completed read cannot repaint another provider's bar. */
@@ -261,14 +269,17 @@ function kimiFooterActive(ctx: ExtensionContext): boolean {
   return ctx.model?.provider === PROVIDER_ID;
 }
 
-/** Render the 5h footer bar for a remaining percent. */
+/** Render the 5h footer bar: fill and empty runs sized by the used share, followed by the used percent. */
 function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
-  const fill = fillCells(remainingPercent, FOOTER_CELLS);
+  const used = toUsed(remainingPercent);
+
+  const fill = fillCells(used, FOOTER_CELLS);
 
   return footerFrame(
     theme,
-    theme.fg(fillColorRole(remainingPercent), "#".repeat(fill)),
+    theme.fg(fillColorRole(used), "#".repeat(fill)),
     "-".repeat(FOOTER_CELLS - fill),
+    `${Math.round(used)}%`,
   );
 }
 
@@ -277,12 +288,12 @@ function windowLabel(window: UsageWindow): string {
   return window.name ?? `${window.duration}${UNIT_SUFFIX[window.unit]}`;
 }
 
-/** Render the 20-cell snapshot bar: the filled ▰ run takes the threshold role, the empty ▱ stay dim. */
-function panelBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
-  const fill = fillCells(remainingPercent, PANEL_CELLS);
+/** Render the 20-cell snapshot bar of the used share: the filled ▰ run takes the threshold role, the empty ▱ stay dim. */
+function panelBar(theme: ExtensionContext["ui"]["theme"], usedPercent: number): string {
+  const fill = fillCells(usedPercent, PANEL_CELLS);
 
   return (
-    theme.fg(fillColorRole(remainingPercent), "▰".repeat(fill)) +
+    theme.fg(fillColorRole(usedPercent), "▰".repeat(fill)) +
     theme.fg("dim", "▱".repeat(PANEL_CELLS - fill))
   );
 }
@@ -328,8 +339,9 @@ function boosterLine(boosterCents: number): string {
 
 /**
  * Build the snapshot rows: title, the summary row when present, then one row per
- * window, names and percents padded so columns right-align. Rows with a usable
- * resetAt get the reset column; zero-length runs still render, like the footer.
+ * window, names and percents padded so columns right-align. Rows show the used
+ * share (bar fill and percent, CONTEXT.md) in the threshold color; rows with a
+ * usable resetAt get the reset column; zero-length runs still render, like the footer.
  */
 function panelLines(
   theme: ExtensionContext["ui"]["theme"],
@@ -342,15 +354,19 @@ function panelLines(
   return [
     PANEL_TITLE,
     ...rows.map((row) => {
-      const percent = `${Math.round(row.remainingPercent)}%`;
+      const used = toUsed(row.remainingPercent);
+      const percent = theme.fg(
+        fillColorRole(used),
+        `${Math.round(used)}%`.padStart(PANEL_PERCENT_WIDTH),
+      );
       const reset = resetLabel(row.resetAt, nowMs);
 
       return (
         windowLabel(row).padStart(nameWidth) +
         PANEL_SEPARATOR +
-        panelBar(theme, row.remainingPercent) +
+        panelBar(theme, used) +
         PANEL_SEPARATOR +
-        percent.padStart(PANEL_PERCENT_WIDTH) +
+        percent +
         (reset === undefined ? "" : PANEL_SEPARATOR + reset)
       );
     }),

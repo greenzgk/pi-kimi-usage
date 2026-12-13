@@ -7,12 +7,14 @@ configure.
 ## What it shows
 
 - **Footer bar** - while a Kimi model is active, the status line carries the
-  5-hour window as `[#####-]•5h`: the fill is the share of quota remaining,
-  (>50% accent, 20-50% warning, <20% error). A failed usage read
-  replaces the bar with `[??????]•5h` instead of leaving a stale number up.
+  5-hour window as `5h [#####-] 15%`: the fill and the printed percent are the
+  share of quota used (<50% accent, 50-80% warning, >80% error). The bar sits on
+  the extension status line - pi exposes no API to merge it into the model row.
+  A failed usage read replaces the bar with `5h [??????]` (no percent) instead of
+  leaving a stale number up.
 - **`/kimi-usage` panel** - above the editor: a title row, an overall summary
   row when the account reports one, one row per usage window the API reports
-  (name, a 20-cell remaining-quota bar, the percentage, and when the window
+  (name, a 20-cell used-quota bar, the percentage of quota used, and when the window
   resets), and a booster-wallet row whenever booster credits are above zero.
 
 ## Using `/kimi-usage`

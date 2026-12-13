@@ -43,10 +43,10 @@ describe("kimi-usage footer bar (public entry seam)", () => {
 
     await fake.emit("session_start", { reason: "startup" });
 
-    // Fixture: 5h window used 15/100 -> 85% remaining -> round(5.1) = 5 cells,
-    // >50% so accent fill, dim separators.
+    // Fixture: 5h window used 15/100 -> 15% used -> round(0.9) = 1 cell,
+    // <50% used so accent fill; the trailing percent is the used share.
     expect(fake.statuses).toHaveLength(1);
-    expect(fake.latestStatus()).toBe("<<dim:[>><<accent:#####>><<dim:-]•5h>>");
+    expect(fake.latestStatus()).toBe("<<dim:5h [>><<accent:#>><<dim:-----] 15%>>");
   });
 
   it("reads the bearer from an authorization header when apiKey is absent", async () => {
@@ -80,17 +80,18 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
-  it("colors the bar by remaining percent: accent >50, warning 20-50, error <20", async () => {
-    // Fill cells = round(remainingPercent/100*6), recomputed for each case.
+  it("colors the bar by used percent: accent <50, warning 50-80, error >80", async () => {
+    // Fill cells = round(usedPercent/100*6); the fill and the printed percent
+    // both show the used share (CONTEXT.md: Used is the display metric).
     const cases: [used: number, expected: string][] = [
-      [10, "<<dim:[>><<accent:#####>><<dim:-]•5h>>"], // 90% -> 5 cells
-      [49, "<<dim:[>><<accent:###>><<dim:---]•5h>>"], // 51% -> 3 cells
-      [50, "<<dim:[>><<warning:###>><<dim:---]•5h>>"], // 50% -> 3 cells
-      [60, "<<dim:[>><<warning:##>><<dim:----]•5h>>"], // 40% -> 2 cells
-      [80, "<<dim:[>><<warning:#>><<dim:-----]•5h>>"], // 20% -> 1 cell
-      [81, "<<dim:[>><<error:#>><<dim:-----]•5h>>"], // 19% -> 1 cell
-      [90, "<<dim:[>><<error:#>><<dim:-----]•5h>>"], // 10% -> 1 cell
-      [100, "<<dim:[>><<error:>><<dim:------]•5h>>"], // 0% -> 0 cells
+      [10, "<<dim:5h [>><<accent:#>><<dim:-----] 10%>>"], // 1 cell
+      [49, "<<dim:5h [>><<accent:###>><<dim:---] 49%>>"], // 2.94 -> 3 cells
+      [50, "<<dim:5h [>><<warning:###>><<dim:---] 50%>>"], // 50 -> warning band
+      [60, "<<dim:5h [>><<warning:####>><<dim:--] 60%>>"], // 3.6 -> 4 cells
+      [80, "<<dim:5h [>><<warning:#####>><<dim:-] 80%>>"], // 4.8 -> 5 cells
+      [81, "<<dim:5h [>><<error:#####>><<dim:-] 81%>>"], // 81 -> error band
+      [90, "<<dim:5h [>><<error:#####>><<dim:-] 90%>>"], // 5.4 -> 5 cells
+      [100, "<<dim:5h [>><<error:######>><<dim:] 100%>>"], // 6 cells, no empty run
     ];
     for (const [used, expected] of cases) {
       const fake = makeFakePi({ responses: [jsonResponse(payloadWithFiveHour(used, 100))] });
@@ -107,8 +108,8 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
-    // 70% remaining -> 4 cells, accent.
-    expect(fake.latestStatus()).toBe("<<dim:[>><<accent:####>><<dim:--]•5h>>");
+    // used 30% -> 1.8 -> 2 cells, accent.
+    expect(fake.latestStatus()).toBe("<<dim:5h [>><<accent:##>><<dim:----] 30%>>");
   });
 
   it("shows no bar when the payload has no 5h window", async () => {
@@ -166,9 +167,9 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     fake.clock.advance(60_000); // settled inside the TTL would not re-read (#3)
     await fake.emit("agent_settled", { aborted: false });
 
-    // Second read: 30% remaining -> 2 cells, warning.
+    // Second read: used 70% -> 4.2 -> 4 cells, warning.
     expect(fake.fetchCalls).toHaveLength(2);
-    expect(fake.latestStatus()).toBe("<<dim:[>><<warning:##>><<dim:----]•5h>>");
+    expect(fake.latestStatus()).toBe("<<dim:5h [>><<warning:####>><<dim:--] 70%>>");
   });
 
   it("times reads and status updates on the injected clock", async () => {

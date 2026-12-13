@@ -36,18 +36,19 @@ export function jsonResponse(body: string): Response {
 }
 
 /**
- * Footer strings the current fixture renders: 85% remaining (accent fill) and
- * 30% remaining (warning fill), exactly as the fake theme tags them.
+ * Footer strings the current fixture renders: 15% used (accent fill) and
+ * 70% used (warning fill), exactly as the fake theme tags them. The bar and
+ * the percent both speak the used share (CONTEXT.md: Used is the display metric).
  */
-export const BAR_85 = "<<dim:[>><<accent:#####>><<dim:-]•5h>>";
-export const BAR_30 = "<<dim:[>><<warning:##>><<dim:----]•5h>>";
+export const BAR_USED_15 = "<<dim:5h [>><<accent:#>><<dim:-----] 15%>>";
+export const BAR_USED_70 = "<<dim:5h [>><<warning:####>><<dim:--] 70%>>";
 
 /**
  * The broken footer bar (#4): what replaces the bar whenever the usage read
  * failed (story 16). Exactly FOOTER_CELLS question marks, error-colored fill,
- * dim brackets and label.
+ * dim brackets and label, and no percent - a failed read has no number to show.
  */
-export const BAR_ERROR = "<<dim:[>><<error:??????>><<dim:]•5h>>";
+export const BAR_ERROR = "<<dim:5h [>><<error:??????>><<dim:]>>";
 
 /** HTTP error fixture (#4): a response with `status` and an inert JSON body. */
 export function httpError(
@@ -92,9 +93,9 @@ export const TITLE = "Kimi usage";
 
 /**
  * One panel row exactly as rendered: name padStart(width) -> " -> " -> 20-cell
- * bar -> " -> " -> percent padStart(4) -> optional " -> resets ..." column. The
- * fake theme tags colors (see fake-pi fg). Shared by usage-panel.test.ts and
- * panel-details.test.ts (#8 tidy: it was duplicated between them).
+ * bar of the USED share -> " -> " -> used percent padStart(4), colored with the
+ * fill role -> optional " -> resets ..." column. The fake theme tags colors
+ * (see fake-pi fg). Shared by usage-panel.test.ts and panel-details.test.ts.
  */
 export function row(
   label: string,
@@ -106,7 +107,8 @@ export function row(
 ): string {
   return (
     `${label.padStart(width)} → ` +
-    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
+    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ` +
+    `<<${role}:${`${pct}%`.padStart(4)}>>` +
     (reset === undefined ? "" : ` → ${reset}`)
   );
 }

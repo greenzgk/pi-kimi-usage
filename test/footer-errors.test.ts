@@ -1,6 +1,6 @@
 /**
  * Ticket #4 at the public entry seam: a failed usage read renders the broken
- * bar [??????]•5h instead of staying silent (story 16); nothing is displayed
+ * bar 5h [??????] instead of staying silent (story 16); nothing is displayed
  * while a session's first read is still pending (story 18); model-switch
  * gating keeps the bar off non-kimi providers (stories 3/4). Error fixtures:
  * 401/402/403 responses, transport throw, unreadable and unusable bodies,
@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest";
 import { makeFakePi } from "./fake-pi.ts";
 import {
-  BAR_85,
+  BAR_USED_15,
   BAR_ERROR,
   activate,
   expireTtl,
@@ -87,7 +87,7 @@ describe("footer error state: failed reads render the broken bar (public entry s
 
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 });
 
@@ -138,7 +138,7 @@ describe("footer error state: persistence, throttle and model switching (public 
     });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
 
     expireTtl(fake);
     await fake.emit("agent_settled", { aborted: false });
@@ -157,7 +157,7 @@ describe("footer error state: persistence, throttle and model switching (public 
     expireTtl(fake); // next trigger starts a fresh attempt: it succeeds
     await fake.emit("agent_settled", { aborted: false });
     expect(fake.fetchCalls).toHaveLength(3);
-    expect(fake.latestStatus()).toBe(BAR_85); // success replaces the failure
+    expect(fake.latestStatus()).toBe(BAR_USED_15); // success replaces the failure
   });
 
   it("model round trip after a failure: switch away clears, switch back re-shows the broken bar", async () => {
@@ -183,7 +183,7 @@ describe("footer error state: persistence, throttle and model switching (public 
     await selectModel(fake, "kimi-coding");
     // Outside the TTL the switch back reads fresh, straight to the primary host.
     expect(fake.fetchCalls).toHaveLength(3);
-    expect(fake.latestStatus()).toBe(BAR_85); // and the success replaces the failure
+    expect(fake.latestStatus()).toBe(BAR_USED_15); // and the success replaces the failure
   });
 
   it("a successful read without a 5h window clears a stale broken bar (#8)", async () => {

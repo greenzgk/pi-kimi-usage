@@ -8,8 +8,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
 import {
-  BAR_30,
-  BAR_85,
+  BAR_USED_70,
+  BAR_USED_15,
   BAR_ERROR,
   activate,
   expireTtl,
@@ -41,7 +41,7 @@ describe("refresh policy: 60s attempt TTL (public entry seam)", () => {
     await fake.emit("agent_settled", { aborted: false });
     expect(fake.fetchCalls).toHaveLength(2);
     expect(fake.fetchCalls[1]?.at).toBe(CLOCK_START + 60_000);
-    expect(fake.latestStatus()).toBe(BAR_30);
+    expect(fake.latestStatus()).toBe(BAR_USED_70);
   });
 
   it("serves each trigger kind from the TTL cache once the cache is fresh", async () => {
@@ -59,7 +59,7 @@ describe("refresh policy: 60s attempt TTL (public entry seam)", () => {
       await fake.emit(trigger.type, trigger.extra);
       expect(fake.fetchCalls, trigger.type).toHaveLength(1);
       // The repeat still re-rendered the cached bar (switch shows it instantly).
-      expect(fake.statuses.at(-1)?.text, trigger.type).toBe(BAR_85);
+      expect(fake.statuses.at(-1)?.text, trigger.type).toBe(BAR_USED_15);
     }
   });
 });
@@ -82,7 +82,7 @@ describe("refresh policy: single-flight (public entry seam)", () => {
 
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
 
     // After the read the attempt TTL answers triggers without requests.
     await fake.emit("agent_settled", { aborted: false });
@@ -131,7 +131,7 @@ describe("refresh policy: single-flight (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(2);
     fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 });
 
@@ -155,7 +155,7 @@ describe("refresh policy: 15s request deadline (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(2);
     fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85); // the healthy re-read renders
+    expect(fake.latestStatus()).toBe(BAR_USED_15); // the healthy re-read renders
   });
 
   it("a read finishing at exactly 15s is abandoned (inclusive deadline)", async () => {
@@ -175,7 +175,7 @@ describe("refresh policy: 15s request deadline (public entry seam)", () => {
     await fake.emit("session_start", { reason: "startup" });
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
 
     expireTtl(fake); // attempt window closed, so settling reads again
     await fake.emit("agent_settled", { aborted: false });
@@ -201,7 +201,7 @@ describe("refresh policy: 15s request deadline (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(3);
     fake.fetchDeferreds[2]?.resolve(jsonResponse(payloadWithFiveHour(70, 100)));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_30); // the read that replaced #2 renders
+    expect(fake.latestStatus()).toBe(BAR_USED_70); // the read that replaced #2 renders
   });
 });
 

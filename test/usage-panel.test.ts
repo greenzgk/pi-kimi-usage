@@ -11,8 +11,8 @@
 import { describe, expect, it } from "vitest";
 import { makeFakePi } from "./fake-pi.ts";
 import {
-  BAR_30,
-  BAR_85,
+  BAR_USED_70,
+  BAR_USED_15,
   BAR_ERROR,
   TITLE,
   activate,
@@ -28,15 +28,15 @@ const PANEL_KEY = "kimi-usage";
 // test now pins the mapped 'login required' cause row.
 // row()/TITLE: shared with panel-details.test.ts in helpers.ts (#8 tidy).
 // The normal fixture renders (CLOCK_START = 2026-12-13T00:00:00Z, TZ pinned to
-// UTC by helpers.ts): summary 'usage' 87.65% -> fill 18, 88%, reset +7d;
-// 5h 85% -> fill 17, reset +10h; week 60% -> fill 12, reset +7d.
+// UTC by helpers.ts), in used percent: summary 'usage' 87.65% remaining -> 12%,
+// fill 2, reset +7d; 5h -> 15%, fill 3, reset +10h; week -> 40%, fill 8, reset +7d.
 // Name column width = 5 ("usage"). The fixture's booster wallet carries
 // 3,000,000 fixed-point units = 3 cents -> the booster line renders too.
 const NORMAL_PANEL = [
   TITLE,
-  row("usage", 5, "accent", 18, "88", "resets Dec 20"),
-  row("5h", 5, "accent", 17, "85", "resets 10:00"),
-  row("week", 5, "accent", 12, "60", "resets Dec 20"),
+  row("usage", 5, "accent", 2, "12", "resets Dec 20"),
+  row("5h", 5, "accent", 3, "15", "resets 10:00"),
+  row("week", 5, "accent", 8, "40", "resets Dec 20"),
   "booster 0.03 USD",
 ];
 
@@ -131,19 +131,19 @@ describe("usage panel: hide-on-turn and static-snapshot lifecycle (public entry 
     await fake.emit("session_start", { reason: "startup" }); // read #1
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
     const opening = fake.invokeCommand("kimi-usage"); // open: forced read #2 (#7)
     await fake.settle();
     expect(fake.fetchCalls).toHaveLength(2);
     fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
     await opening;
-    expect(fake.widgets).toHaveLength(1); // 85% snapshot
+    expect(fake.widgets).toHaveLength(1); // 15%-used snapshot
     expireTtl(fake);
     await fake.emit("agent_settled", { aborted: false }); // policy re-read #3
     expect(fake.fetchCalls).toHaveLength(3);
     fake.fetchDeferreds[2]?.resolve(jsonResponse(payloadWithFiveHour(70, 100))); // 5h now 30%
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_30); // footer followed the fresh read
+    expect(fake.latestStatus()).toBe(BAR_USED_70); // footer followed the fresh read
     expect(fake.widgets).toHaveLength(1); // open panel untouched: static snapshot
   });
 
@@ -169,8 +169,8 @@ describe("usage panel: hide-on-turn and static-snapshot lifecycle (public entry 
     fake.fetchDeferreds[2]?.resolve(jsonResponse(payloadWithFiveHour(70, 100)));
     await invoking;
     expect(fake.widgets).toHaveLength(3);
-    expect(fake.latestWidget()?.lines?.[2]).toBe(row("5h", 5, "warning", 6, "30"));
-    expect(fake.latestStatus()).toBe(BAR_30); // the forced read also refreshed the footer
+    expect(fake.latestWidget()?.lines?.[2]).toBe(row("5h", 5, "warning", 14, "70"));
+    expect(fake.latestStatus()).toBe(BAR_USED_70); // the forced read also refreshed the footer
   });
 
   // INVERTED by #7: #6 pinned a silent no-op while a read was in flight.
@@ -187,7 +187,7 @@ describe("usage panel: hide-on-turn and static-snapshot lifecycle (public entry 
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await showing;
     expect(fake.latestWidget()?.lines).toEqual(NORMAL_PANEL); // panel from the joined read
-    expect(fake.latestStatus()).toBe(BAR_85); // the shared read also set the footer
+    expect(fake.latestStatus()).toBe(BAR_USED_15); // the shared read also set the footer
   });
 });
 
@@ -195,14 +195,14 @@ describe("usage panel: row formatting (public entry seam)", () => {
   it("derives names from duration/unit, colors by threshold and right-aligns percents across mixed rows", async () => {
     const payload = JSON.stringify({
       limits: [
-        { window: { duration: 30, timeUnit: "TIME_UNIT_DAY" }, detail: { used: 50, limit: 100 } }, // 50% -> warning
-        { window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 85, limit: 100 } }, // 15% -> error
+        { window: { duration: 30, timeUnit: "TIME_UNIT_DAY" }, detail: { used: 50, limit: 100 } }, // 50% used -> warning
+        { window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 85, limit: 100 } }, // 85% used -> error
         {
           window: { duration: 45, timeUnit: "TIME_UNIT_MINUTE" },
           detail: { used: 10, limit: 100 },
-        }, // 90% -> accent
-        { window: { duration: 1, timeUnit: "TIME_UNIT_DAY" }, detail: { used: 0, limit: 0 } }, // 0% -> no fill
-        { window: { duration: 2, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 0, limit: 100 } }, // 100% -> full
+        }, // 10% used -> accent
+        { window: { duration: 1, timeUnit: "TIME_UNIT_DAY" }, detail: { used: 0, limit: 0 } }, // no limit -> reads as 100% used, full red
+        { window: { duration: 2, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 0, limit: 100 } }, // 0% used -> empty
       ],
     });
     const fake = makeFakePi({ responses: [jsonResponse(payload)] });
@@ -211,10 +211,10 @@ describe("usage panel: row formatting (public entry seam)", () => {
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
       row("30d", 3, "warning", 10, "50"),
-      row("5h", 3, "error", 3, "15"),
-      row("45m", 3, "accent", 18, "90"),
-      row("1d", 3, "error", 0, "0"),
-      row("2h", 3, "accent", 20, "100"),
+      row("5h", 3, "error", 17, "85"),
+      row("45m", 3, "accent", 2, "10"),
+      row("1d", 3, "error", 20, "100"),
+      row("2h", 3, "accent", 0, "0"),
     ]);
   });
 

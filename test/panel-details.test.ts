@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
 import {
   activate,
-  BAR_85,
+  BAR_USED_15,
   BAR_ERROR,
   fixtureNormal,
   httpError,
@@ -57,9 +57,9 @@ describe("panel reset column (public entry seam)", () => {
     await fake.invokeCommand("kimi-usage");
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("near", 4, "accent", 17, "85", "resets 02:05"),
-      row("far", 4, "accent", 12, "60", "resets Dec 20"),
-      row("none", 4, "accent", 20, "100"),
+      row("near", 4, "accent", 3, "15", "resets 02:05"),
+      row("far", 4, "accent", 8, "40", "resets Dec 20"),
+      row("none", 4, "accent", 0, "0"),
     ]);
   });
 
@@ -84,7 +84,7 @@ describe("panel reset column (public entry seam)", () => {
     // CLOCK_START is 00:00 UTC, so +24h lands on Dec 14 local.
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("edge", 4, "accent", 20, "100", "resets Dec 14"),
+      row("edge", 4, "accent", 0, "0", "resets Dec 14"),
     ]);
   });
 
@@ -108,7 +108,7 @@ describe("panel reset column (public entry seam)", () => {
     await fake.invokeCommand("kimi-usage");
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("edge", 4, "accent", 20, "100", "resets 23:59"),
+      row("edge", 4, "accent", 0, "0", "resets 23:59"),
     ]);
   });
 
@@ -131,7 +131,7 @@ describe("panel reset column (public entry seam)", () => {
     await fake.invokeCommand("kimi-usage");
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("tz", 2, "accent", 20, "100", "resets 10:00"),
+      row("tz", 2, "accent", 0, "0", "resets 10:00"),
     ]);
   });
 
@@ -155,10 +155,10 @@ describe("panel reset column (public entry seam)", () => {
     await fake.invokeCommand("kimi-usage");
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("junk", 4, "accent", 20, "100"),
+      row("junk", 4, "accent", 0, "0"),
       // A negative delta counts as "under 24h away" - the clock form of the
       // stamped instant, shown unchanged.
-      row("past", 4, "accent", 20, "100", "resets 23:00"),
+      row("past", 4, "accent", 0, "0", "resets 23:00"),
     ]);
   });
 });
@@ -208,7 +208,7 @@ describe("panel booster line (public entry seam)", () => {
       activate(fake);
       await fake.invokeCommand("kimi-usage");
       const lines = fake.latestWidget()?.lines ?? [];
-      expect(lines[1]).toBe(row("w", 1, "accent", 20, "100"));
+      expect(lines[1]).toBe(row("w", 1, "accent", 0, "0"));
       expect(lines.length).toBe(line === undefined ? 2 : 3);
       if (line !== undefined) expect(lines[2]).toBe(line);
     }
@@ -231,8 +231,8 @@ describe("panel booster line (public entry seam)", () => {
     await fake.invokeCommand("kimi-usage");
     expect(fake.latestWidget()?.lines).toEqual([
       TITLE,
-      row("usage", 5, "accent", 18, "88"),
-      row("5h", 5, "accent", 17, "85"),
+      row("usage", 5, "accent", 2, "12"),
+      row("5h", 5, "accent", 3, "15"),
       "booster 0.07 USD",
     ]);
   });
@@ -382,14 +382,14 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
       responses: [jsonResponse(bodyUsed(85)), jsonResponse(bodyUsed(15))],
     });
     activate(fake);
-    await fake.invokeCommand("kimi-usage"); // read #1, shows 15% remaining
+    await fake.invokeCommand("kimi-usage"); // read #1, shows 85% used
     expect(fake.fetchCalls).toHaveLength(1);
-    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "error", 3, "15")]);
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "error", 17, "85")]);
     await fake.invokeCommand("kimi-usage"); // hide
     fake.clock.advance(30_000); // deep inside the 60s attempt window
     await fake.invokeCommand("kimi-usage"); // reopen: #7 forces read #2 anyway
     expect(fake.fetchCalls).toHaveLength(2); // bypassed lastAttemptAt AND the result TTL
-    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "accent", 17, "85")]);
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "accent", 3, "15")]);
   });
 
   it("a forced read stamps the attempt window, so auto triggers stay bounded", async () => {
@@ -472,7 +472,7 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
     // The read landed AFTER the turn began: showing it now would paint the
     // panel mid-turn - exactly what agent_start hides. The footer takes it.
     expect(fake.widgets).toHaveLength(0);
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
     // the skip must not wedge the command: next time it works normally
     const reShown = fake.invokeCommand("kimi-usage");
     await fake.settle();

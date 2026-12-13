@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { makeFakePi } from "./fake-pi.ts";
 import {
-  BAR_85,
+  BAR_USED_15,
   BAR_ERROR,
   FAKE_BEARER,
   FALLBACK_URL,
@@ -42,7 +42,7 @@ describe("region fallback: non-2xx on the preferred host triggers one try on the
       expect(fake.fetchCalls[1]?.method, String(status)).toBe("GET");
       expect(fake.fetchCalls[1]?.headers["authorization"], String(status)).toBe(FAKE_BEARER);
       // The fallback answer is an ordinary success: the bar renders from it.
-      expect(fake.latestStatus(), String(status)).toBe(BAR_85);
+      expect(fake.latestStatus(), String(status)).toBe(BAR_USED_15);
     }
   });
 
@@ -51,7 +51,7 @@ describe("region fallback: non-2xx on the preferred host triggers one try on the
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     expect(fake.fetchCalls.map((c) => c.url)).toEqual([PRIMARY_URL]);
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 });
 describe("region fallback: sticky host (public entry seam)", () => {
@@ -67,7 +67,7 @@ describe("region fallback: sticky host (public entry seam)", () => {
     await fake.emit("agent_settled", { aborted: false });
     // The new attempt starts AT the proven host: no new .com request at all.
     expect(fake.fetchCalls.map((c) => c.url)).toEqual([PRIMARY_URL, FALLBACK_URL, FALLBACK_URL]);
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 
   it("stickiness follows the last host that succeeded: a later primary success moves it back", async () => {
@@ -99,7 +99,7 @@ describe("region fallback: sticky host (public entry seam)", () => {
       PRIMARY_URL,
       PRIMARY_URL,
     ]);
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 });
 describe("region fallback: failed exchanges (public entry seam)", () => {
@@ -122,7 +122,7 @@ describe("region fallback: failed exchanges (public entry seam)", () => {
     expireTtl(fake);
     await fake.emit("agent_settled", { aborted: false });
     expect(fake.fetchCalls.map((c) => c.url)).toEqual([PRIMARY_URL, FALLBACK_URL, PRIMARY_URL]);
-    expect(fake.latestStatus()).toBe(BAR_85);
+    expect(fake.latestStatus()).toBe(BAR_USED_15);
   });
 
   it("a transport throw on the primary host is NOT retried on the fallback (decision)", async () => {
