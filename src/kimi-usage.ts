@@ -46,20 +46,26 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 // ----------------------------------------------------------------- constants ---
-const PROVIDER_ID = "kimi-coding";
-const PRIMARY_HOST = "https://api.kimi.com";
-/** Region fallback host (#5): tried once when the preferred host answers non-2xx. */
-const FALLBACK_HOST = "https://api.kimi.ai";
-const USAGE_PATH = "/coding/v1/usages";
-const STATUS_KEY = "kimi-usage";
-const FOOTER_CELLS = 6;
+// ONE tunables block (#8): thresholds, widths and read timing landed across
+// tickets 2-7 and are grouped here on purpose. Spec decision: no user
+// configuration - these constants ARE the config.
 /** Remaining-percent thresholds: >50 accent; 20..=50 warning (spec yellow); <20 error (spec red). */
 const ACCENT_ABOVE = 50;
 const ERROR_BELOW = 20;
-const LABEL_5H = "5h";
-/** Panel (#6): widget key and 20-cell snapshot bar width. */
-const PANEL_WIDGET_KEY = "kimi-usage";
+/** Bar widths in cells: the compact footer bar, and the panel's snapshot bars. */
+const FOOTER_CELLS = 6;
 const PANEL_CELLS = 20;
+/** Width of the panel percent column (padStart(4) renders "  85%" style). */
+const PANEL_PERCENT_WIDTH = 4;
+const PROVIDER_ID = "kimi-coding";
+const PRIMARY_HOST = "https://api.kimi.com";
+/** Region fallback host (#5): tried once when the sticky host answers non-2xx. */
+const FALLBACK_HOST = "https://api.kimi.ai";
+const USAGE_PATH = "/coding/v1/usages";
+const STATUS_KEY = "kimi-usage";
+const LABEL_5H = "5h";
+/** Panel (#6): widget key and title. */
+const PANEL_WIDGET_KEY = "kimi-usage";
 const PANEL_TITLE = "Kimi usage";
 /** Minimal failure row; per-cause reasons ("login required", HTTP statuses) are #7. */
 const PANEL_UNAVAILABLE = "usage unavailable";
@@ -290,6 +296,20 @@ function fillColorRole(remainingPercent: number): "accent" | "warning" | "error"
   return "error";
 }
 
+/** Fill-cell count for a remaining percent on a bar of `cells` cells: nearest cell count, clamped. */
+function fillCells(remainingPercent: number, cells: number): number {
+  return Math.min(cells, Math.max(0, Math.round((remainingPercent / 100) * cells)));
+}
+
+/** Footer frame: dim bracket + 5h label around the fill run and dim empty remainder. */
+function footerFrame(
+  theme: ExtensionContext["ui"]["theme"],
+  fillRun: string,
+  emptyRun: string,
+): string {
+  return theme.fg("dim", "[") + fillRun + theme.fg("dim", emptyRun + "]•" + LABEL_5H);
+}
+
 /**
  * Footer renders are gated on the ACTIVE model (#4): a read that completes
  * after the user switched to another provider must not (re)appear there.
@@ -315,22 +335,16 @@ function renderFooterError(ctx: ExtensionContext): void {
   if (!kimiFooterActive(ctx)) return;
   ctx.ui.setStatus(
     STATUS_KEY,
-    ctx.ui.theme.fg("dim", "[") +
-      ctx.ui.theme.fg("error", "?".repeat(FOOTER_CELLS)) +
-      ctx.ui.theme.fg("dim", "]•" + LABEL_5H),
+    footerFrame(ctx.ui.theme, ctx.ui.theme.fg("error", "?".repeat(FOOTER_CELLS)), ""),
   );
 }
 
 function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
-  const fill = Math.min(
-    FOOTER_CELLS,
-    Math.max(0, Math.round((remainingPercent / 100) * FOOTER_CELLS)),
-  );
-  const color = fillColorRole(remainingPercent);
-  return (
-    theme.fg("dim", "[") +
-    theme.fg(color, "#".repeat(fill)) +
-    theme.fg("dim", "-".repeat(FOOTER_CELLS - fill) + "]•" + LABEL_5H)
+  const fill = fillCells(remainingPercent, FOOTER_CELLS);
+  return footerFrame(
+    theme,
+    theme.fg(fillColorRole(remainingPercent), "#".repeat(fill)),
+    "-".repeat(FOOTER_CELLS - fill),
   );
 }
 
@@ -342,10 +356,7 @@ function windowLabel(window: UsageWindow): string {
 
 /** 20-cell snapshot bar: the filled ▰ run carries the threshold role, empty ▱ are dim. */
 function panelBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
-  const fill = Math.min(
-    PANEL_CELLS,
-    Math.max(0, Math.round((remainingPercent / 100) * PANEL_CELLS)),
-  );
+  const fill = fillCells(remainingPercent, PANEL_CELLS);
   return (
     theme.fg(fillColorRole(remainingPercent), "▰".repeat(fill)) +
     theme.fg("dim", "▱".repeat(PANEL_CELLS - fill))
@@ -378,7 +389,6 @@ function resetLabel(resetAt: string | undefined, nowMs: number): string | undefi
 }
 
 /**
-/**
  * Panel (#7): map a final refused HTTP status to its cause row. Only the
  * contract-named statuses map; undefined means the generic row. 418 stays
  * generic on purpose - a whimsical 4xx is not a named failure mode.
@@ -391,9 +401,10 @@ function causeForStatus(status: number): string | undefined {
 
 /**
  * Booster wallet line (#7). boosterCents is INTEGER cents - the parser already
- * converted the fixed-point balance and rounded any sub-cent remainder UP to
- * one cent (fixedPointToCents) - so cents/100 printed with toFixed(2) is exact
- * at cent scale and never re-rounds a fraction (documented rounding decision).
+ * converted the fixed-point balance, rounding fractional cents to nearest and
+ * keeping a positive sub-cent remainder as one cent (fixedPointToCents) - so
+ * cents/100 printed with toFixed(2) is exact at cent scale and never re-rounds
+ * a fraction (documented rounding decision).
  */
 function boosterLine(boosterCents: number): string {
   return `${BOOSTER_WORD} ${(boosterCents / 100).toFixed(2)} ${BOOSTER_CURRENCY}`;
@@ -402,7 +413,7 @@ function boosterLine(boosterCents: number): string {
 /**
  * Snapshot rows: title, then the summary row (the payload's monthly aggregate,
  * when present) and one row per limit window. Names are padStart-aligned to the
- * widest label and percents padStart(4), so mixed rows right-align:
+ * widest label and percents padded to PANEL_PERCENT_WIDTH, so mixed rows right-align:
  * "usage → ▰▰▱... →  88%". Rows carrying a usable resetAt get the reset column
  * (#7): "... →  88% → resets 21:45". Zero-length runs still render (empty tag),
  * matching the footer's run rendering.
@@ -424,7 +435,7 @@ function panelLines(
         PANEL_SEPARATOR +
         panelBar(theme, row.remainingPercent) +
         PANEL_SEPARATOR +
-        percent.padStart(4) +
+        percent.padStart(PANEL_PERCENT_WIDTH) +
         (reset === undefined ? "" : PANEL_SEPARATOR + reset)
       );
     }),
@@ -521,7 +532,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * host has proven itself that is PRIMARY_HOST. A failed exchange changes
      * nothing: stickiness only ever follows success.
      */
-    let preferredHost = PRIMARY_HOST;
+    let stickyHost = PRIMARY_HOST;
 
     const pastDeadline = (startedAt: number): boolean => now() - startedAt >= REQUEST_TIMEOUT_MS;
     /** The last successful read while still inside the TTL, else undefined. */
@@ -560,7 +571,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
     /**
      * Policy-gated read (#3/#4/#5) shared by the event triggers and the panel
-     * command. force=true is reserved for the user-initiated command (#7):
+     * command. The `force` option is reserved for the user-initiated command (#7):
      * the kimi-model entry gate is skipped (the command resolves kimi auth
      * directly, so it works while any model is active), and BOTH throttle
      * gates - the attempt window and the result TTL - are BYPASSED: a user
@@ -575,7 +586,11 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      * whose own kimi gate keeps a forced read under a foreign model from
      * touching it.
      */
-    const refresh = async (ctx: ExtensionContext, force = false): Promise<void> => {
+    const refresh = async (
+      ctx: ExtensionContext,
+      options: { force?: boolean } = {},
+    ): Promise<void> => {
+      const force = options.force === true;
       if (!ctx.hasUI) return;
       if (!force) {
         if (ctx.model?.provider !== PROVIDER_ID) {
@@ -665,7 +680,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           return;
         }
 
-        // The read exchange (#5): preferred host first; if it answers non-2xx,
+        // The read exchange (#5): sticky host first; if it answers non-2xx,
         // the SAME request goes once to the other region host with the same
         // Bearer. One AbortController covers both fetches, so abandonment
         // aborts whichever of them is in flight.
@@ -675,16 +690,28 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             headers: { authorization: `Bearer ${bearer}` },
             signal: controller.signal,
           });
-        let host = preferredHost; // sticky-or-primary (#5); set on success below
-        let response: Response;
-        try {
-          response = await sendTo(host);
-        } catch {
-          if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-          failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
-          return;
-        }
-        if (abandoned()) return; // superseded: the newer attempt owns the footer
+        /**
+         * One host attempt in the exchange (#8 tidy, was duplicated per host):
+         * GET `host` plus the shared bookkeeping - a superseded run exits
+         * silently (the newer attempt owns the footer), and a transport throw
+         * fails the read; our own abort was already counted failed at abandon
+         * time (#4). Undefined means "already handled - caller must return".
+         */
+        const attempt = async (target: string): Promise<Response | undefined> => {
+          try {
+            const got = await sendTo(target);
+            if (abandoned()) return undefined; // superseded: the newer attempt owns the footer
+            return got;
+          } catch {
+            if (abandoned()) return undefined; // our own abort: counted failed at abandon time (#4)
+            failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
+            return undefined;
+          }
+        };
+        let host = stickyHost; // sticky-or-primary (#5); set on success below
+        const first = await attempt(host);
+        if (first === undefined) return; // failure rendered, or this run was superseded
+        let response = first;
         if (!response.ok) {
           // #5: the host refused (any non-2xx). One retry, other region host.
           // The REQUEST_TIMEOUT_MS deadline bounds the WHOLE exchange, not each
@@ -697,14 +724,9 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             return;
           }
           host = host === PRIMARY_HOST ? FALLBACK_HOST : PRIMARY_HOST;
-          try {
-            response = await sendTo(host);
-          } catch {
-            if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
-            failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
-            return;
-          }
-          if (abandoned()) return; // superseded: the newer attempt owns the footer
+          const second = await attempt(host);
+          if (second === undefined) return; // failure rendered, or this run was superseded
+          response = second;
           // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read -
           // here that means BOTH hosts refused. Decision (#7): the cause shown
           // is the FINAL answer of the exchange (this response's status), so
@@ -740,7 +762,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           return;
         }
         lastRead = { usage, readAt: now() };
-        preferredHost = host; // #5: the host that answered is now the sticky one
+        stickyHost = host; // #5: the host that answered is now the sticky one
         footerError = false; // a success replaces the failure (see footerError)
         failureCause = undefined; // #7: no stale cause survives a success
         renderFooterFromRead(ctx, usage);
@@ -753,7 +775,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
     // ------------------------------------------------------------- panel (#6) ---
     /**
      * Snapshot panel visibility. Documented decisions (#6, amended by #7):
-     * - The command handler AWAITS refresh(ctx, true) - a FORCED read (#7):
+     * - The command handler AWAITS refresh(ctx, { force: true }) - a FORCED read (#7):
      *   every show performs the exchange, bypassing the attempt window and
      *   the result TTL (the typed command IS the cache-buster), and renders
      *   ONLY when the read lands - an open or absent panel is never pre-filled
@@ -789,7 +811,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           hidePanel(ctx); // re-invoking hides
           return;
         }
-        await refresh(ctx, true); // force (#7): always a fresh exchange, or join
+        await refresh(ctx, { force: true }); // force (#7): always a fresh exchange, or join
         const cached = freshRead();
         if (cached !== undefined) {
           showPanel(ctx, panelLines(ctx.ui.theme, cached, now()));
