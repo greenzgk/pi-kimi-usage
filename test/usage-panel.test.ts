@@ -3,10 +3,10 @@
  * opens a snapshot panel above the editor while ANY model is active; rows are
  * `name → 20-cell ▰▱ bar → right-aligned %` with threshold-colored fills; the
  * panel toggles off on re-invoke and hides on agent_start; it is a static
- * snapshot while later reads update the footer only; invocation re-reads
- * subject to the refresh TTL. Panel *details* (reset countdowns, booster row,
- * mapped error reasons, forced refresh) are ticket #7 - only the minimal
- * 'usage unavailable' row is pinned here.
+ * snapshot while later reads update the footer only. ADAPTED for #7: opening
+ * the panel now FORCES a fresh read (bypassing the refresh TTL gates), and
+ * failure rows carry mapped causes - tests that pinned #6's cached-in-TTL
+ * render or silent-in-flight no-op were inverted accordingly (see each test).
  */
 import { describe, expect, it } from "vitest";
 import { makeFakePi } from "./fake-pi.ts";
@@ -23,7 +23,8 @@ import {
 
 const PANEL_KEY = "kimi-usage";
 const TITLE = "Kimi usage";
-const UNAVAILABLE = "usage unavailable";
+// #7: 'usage unavailable' is no longer referenced here - the one failing-read
+// test now pins the mapped 'login required' cause row.
 
 /**
  * One panel row exactly as rendered: name left-padded (padStart) to the
@@ -86,95 +87,127 @@ describe("usage panel: command registration and opening (public entry seam)", ()
     expect(fake.statuses).toHaveLength(0); // footer stays kimi-only (#4)
   });
 
-  it("renders an in-TTL cached read immediately, starting no new request", async () => {
-    const fake = makeFakePi({ responses: [jsonResponse(fixtureNormal)] });
+  // ADAPTED for #7: #6 pinned "in-TTL cached renders, no request"; the forced
+  // command now always performs the exchange. The panel still renders the same
+  // data and only opens after the read lands.
+  it("opening inside the TTL forces a fresh read instead of rendering the cache (#7)", async () => {
+    const fake = makeFakePi({
+      responses: [jsonResponse(fixtureNormal), jsonResponse(fixtureNormal)],
+    });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     await fake.invokeCommand("kimi-usage");
-    expect(fake.fetchCalls).toHaveLength(1); // only the session_start read
+    expect(fake.fetchCalls).toHaveLength(2); // session_start read + forced command read
     expect(fake.widgets).toHaveLength(1);
     expect(fake.latestWidget()?.lines).toEqual(NORMAL_PANEL);
   });
 
-  it("re-invoking hides the panel; invoking again re-shows the identical cached snapshot", async () => {
-    const fake = makeFakePi({ responses: [jsonResponse(fixtureNormal)] });
+  // ADAPTED for #7: re-show is a user-initiated open -> forced re-read (#7),
+  // so three reads happen (startup, show, re-show) instead of #6's single one.
+  it("re-invoking hides the panel; invoking again re-reads and re-shows the snapshot (#7 force)", async () => {
+    const fake = makeFakePi({
+      responses: [
+        jsonResponse(fixtureNormal),
+        jsonResponse(fixtureNormal),
+        jsonResponse(fixtureNormal),
+      ],
+    });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
-    await fake.invokeCommand("kimi-usage"); // show
+    await fake.invokeCommand("kimi-usage"); // show (forced read)
     await fake.invokeCommand("kimi-usage"); // hide
     expect(fake.widgets[1]?.key).toBe(PANEL_KEY);
     expect(fake.widgets[1]?.lines).toBeUndefined();
-    await fake.invokeCommand("kimi-usage"); // show again, cache still fresh
+    await fake.invokeCommand("kimi-usage"); // show again: forced re-read, same fresh data
     expect(fake.widgets[2]?.lines).toEqual(NORMAL_PANEL);
-    expect(fake.fetchCalls).toHaveLength(1); // never re-read while cached and fresh
+    expect(fake.fetchCalls).toHaveLength(3);
   });
 });
 
 describe("usage panel: hide-on-turn and static-snapshot lifecycle (public entry seam)", () => {
   it("hides when a new agent turn starts and stays silent when there is nothing to hide", async () => {
-    const fake = makeFakePi({ responses: [jsonResponse(fixtureNormal)] });
+    // #7: each show is a forced read, so this now counts two fetches.
+    const fake = makeFakePi({
+      responses: [jsonResponse(fixtureNormal), jsonResponse(fixtureNormal)],
+    });
     activate(fake);
-    await fake.invokeCommand("kimi-usage"); // show (widget #1)
+    await fake.invokeCommand("kimi-usage"); // show (widget #1, read #1)
     await fake.emit("agent_start"); // hide (widget #2)
     expect(fake.widgets).toHaveLength(2);
     expect(fake.widgets[1]?.lines).toBeUndefined();
     await fake.emit("agent_start"); // double-hide: no setWidget at all
     await fake.emit("agent_start"); // hide when never shown: still nothing
     expect(fake.widgets).toHaveLength(2);
-    await fake.invokeCommand("kimi-usage"); // hidden-then-reinvoked re-shows
+    await fake.invokeCommand("kimi-usage"); // hidden-then-reinvoked re-shows (forced read #2)
     expect(fake.widgets[2]?.lines).toEqual(NORMAL_PANEL);
-    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.fetchCalls).toHaveLength(2);
   });
 
   it("keeps an open panel static: a TTL refresh updates the footer only", async () => {
+    // #7: opening now forces its own read (read #2 here), so the open awaits a
+    // second controlled fetch; everything after the panel is open is #6 as-is.
     const fake = makeFakePi({ controlled: true });
     activate(fake);
-    await fake.emit("session_start", { reason: "startup" });
+    await fake.emit("session_start", { reason: "startup" }); // read #1
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
     expect(fake.latestStatus()).toBe(BAR_85);
-    await fake.invokeCommand("kimi-usage"); // open @ 85% snapshot
-    expect(fake.widgets).toHaveLength(1);
-    expireTtl(fake);
-    await fake.emit("agent_settled", { aborted: false }); // policy re-reads
+    const opening = fake.invokeCommand("kimi-usage"); // open: forced read #2 (#7)
+    await fake.settle();
     expect(fake.fetchCalls).toHaveLength(2);
-    fake.fetchDeferreds[1]?.resolve(jsonResponse(payloadWithFiveHour(70, 100))); // 5h now 30%
+    fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
+    await opening;
+    expect(fake.widgets).toHaveLength(1); // 85% snapshot
+    expireTtl(fake);
+    await fake.emit("agent_settled", { aborted: false }); // policy re-read #3
+    expect(fake.fetchCalls).toHaveLength(3);
+    fake.fetchDeferreds[2]?.resolve(jsonResponse(payloadWithFiveHour(70, 100))); // 5h now 30%
     await fake.settle();
     expect(fake.latestStatus()).toBe(BAR_30); // footer followed the fresh read
     expect(fake.widgets).toHaveLength(1); // open panel untouched: static snapshot
   });
 
-  it("expired cache: invoking re-reads under the policy and renders the fresh snapshot when it lands", async () => {
+  it("renders the forced snapshot only when it lands: no stale re-render while pending", async () => {
+    // #7: every open performs a forced read, so both invokes below run reads;
+    // the pinned behavior that SURVIVES is "an open/absent panel is never
+    // pre-filled with stale data while the forced read is pending".
     const fake = makeFakePi({ controlled: true });
     activate(fake);
-    await fake.emit("session_start", { reason: "startup" });
+    await fake.emit("session_start", { reason: "startup" }); // read #1
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
-    await fake.invokeCommand("kimi-usage"); // open
+    const opening = fake.invokeCommand("kimi-usage"); // open: forced read #2
+    await fake.settle();
+    fake.fetchDeferreds[1]?.resolve(jsonResponse(fixtureNormal));
+    await opening;
     await fake.invokeCommand("kimi-usage"); // close
     expireTtl(fake);
-    const invoking = fake.invokeCommand("kimi-usage"); // gate expired: read #2 in flight
+    const invoking = fake.invokeCommand("kimi-usage"); // reopen: forced read #3
     await fake.settle();
-    expect(fake.fetchCalls).toHaveLength(2);
+    expect(fake.fetchCalls).toHaveLength(3);
     expect(fake.widgets).toHaveLength(2); // no stale re-render while the read is pending
-    fake.fetchDeferreds[1]?.resolve(jsonResponse(payloadWithFiveHour(70, 100)));
+    fake.fetchDeferreds[2]?.resolve(jsonResponse(payloadWithFiveHour(70, 100)));
     await invoking;
     expect(fake.widgets).toHaveLength(3);
     expect(fake.latestWidget()?.lines?.[2]).toBe(row("5h", 5, "warning", 6, "30"));
-    expect(fake.latestStatus()).toBe(BAR_30); // the shared read also refreshed the footer
+    expect(fake.latestStatus()).toBe(BAR_30); // the forced read also refreshed the footer
   });
 
-  it("is a silent no-op while another read is in flight with nothing cached", async () => {
+  // INVERTED by #7: #6 pinned a silent no-op while a read was in flight.
+  // A forced command now JOINS the running read (still no second request) and
+  // renders its outcome when it lands - the user gets an answer, not silence.
+  it("joins an in-flight read (no second request) and renders its outcome when it lands", async () => {
     const fake = makeFakePi({ controlled: true });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" }); // read in flight, nothing cached yet
-    await fake.invokeCommand("kimi-usage");
-    expect(fake.fetchCalls).toHaveLength(1); // no second request
-    expect(fake.widgets).toHaveLength(0); // neither a premature snapshot nor an unavailable row
-    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    const showing = fake.invokeCommand("kimi-usage"); // joins the read (#7)
     await fake.settle();
-    expect(fake.latestStatus()).toBe(BAR_85); // late arrival updates the footer only
-    expect(fake.widgets).toHaveLength(0); // and never opens the panel
+    expect(fake.fetchCalls).toHaveLength(1); // no second request
+    expect(fake.widgets).toHaveLength(0); // blocked on the read: nothing rendered yet
+    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    await showing;
+    expect(fake.latestWidget()?.lines).toEqual(NORMAL_PANEL); // panel from the joined read
+    expect(fake.latestStatus()).toBe(BAR_85); // the shared read also set the footer
   });
 });
 

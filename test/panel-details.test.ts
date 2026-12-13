@@ -28,7 +28,14 @@ function at(offset: number): string {
  * One panel row exactly as rendered: name padStart(width) -> " -> " -> 20-cell
  * bar -> " -> " -> percent padStart(4) -> optional " -> resets ..." column.
  */
-function row(label: string, width: number, role: string, fill: number, pct: string, reset?: string): string {
+function row(
+  label: string,
+  width: number,
+  role: string,
+  fill: number,
+  pct: string,
+  reset?: string,
+): string {
   return (
     `${label.padStart(width)} → ` +
     `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
@@ -71,15 +78,17 @@ describe("panel reset column (public entry seam)", () => {
   it("pins the 24h boundary: exactly 24h renders the date form", async () => {
     const fake = makeFakePi({
       responses: [
-        jsonResponse(JSON.stringify({
-          limits: [
-            {
-              name: "edge",
-              window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
-              detail: { used: 0, limit: 100, resetTime: at(DAY) },
-            },
-          ],
-        })),
+        jsonResponse(
+          JSON.stringify({
+            limits: [
+              {
+                name: "edge",
+                window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+                detail: { used: 0, limit: 100, resetTime: at(DAY) },
+              },
+            ],
+          }),
+        ),
       ],
     });
     activate(fake);
@@ -94,15 +103,17 @@ describe("panel reset column (public entry seam)", () => {
   it("pins the 24h boundary from below: 24h minus 1ms renders HH:MM (23:59)", async () => {
     const fake = makeFakePi({
       responses: [
-        jsonResponse(JSON.stringify({
-          limits: [
-            {
-              name: "edge",
-              window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
-              detail: { used: 0, limit: 100, resetTime: at(DAY - 1) },
-            },
-          ],
-        })),
+        jsonResponse(
+          JSON.stringify({
+            limits: [
+              {
+                name: "edge",
+                window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+                detail: { used: 0, limit: 100, resetTime: at(DAY - 1) },
+              },
+            ],
+          }),
+        ),
       ],
     });
     activate(fake);
@@ -162,10 +173,22 @@ function payloadWithBooster(booster: unknown): string {
 describe("panel booster line (public entry seam)", () => {
   it("shows the booster line only for a positive balance, printed at exact cent scale", async () => {
     const cases: [unknown, string | undefined][] = [
-      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(1234) } }, "booster 12.34 USD"],
-      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(5) } }, "booster 0.05 USD"],
-      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(100000) } }, "booster 1000.00 USD"],
-      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: 500_000 } }, "booster 0.01 USD"],
+      [
+        { balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(1234) } },
+        "booster 12.34 USD",
+      ],
+      [
+        { balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(5) } },
+        "booster 0.05 USD",
+      ],
+      [
+        { balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(100000) } },
+        "booster 1000.00 USD",
+      ],
+      [
+        { balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: 500_000 } },
+        "booster 0.01 USD",
+      ],
       [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: 0 } }, undefined],
       [undefined, undefined],
     ];
@@ -184,7 +207,11 @@ describe("panel booster line (public entry seam)", () => {
     const body = JSON.stringify({
       usage: { name: "usage", used: 123_456, limit: 1_000_000 },
       limits: [
-        { name: "5h", window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 15, limit: 100 } },
+        {
+          name: "5h",
+          window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+          detail: { used: 15, limit: 100 },
+        },
       ],
       boosterWallet: { balance: { type: "BOOSTER", amount: fixed(10), amountLeft: fixed(7) } },
     });
@@ -303,9 +330,87 @@ describe("panel failure causes (public entry seam)", () => {
     expect(recovered.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
     expect(recovered.fake.fetchCalls).toHaveLength(2);
     // primary 401, fallback 200: re-login story resolves via the other host
-    const viaFallback = await panelAfterFailure({ responses: [httpError(401), jsonResponse(body)] });
+    const viaFallback = await panelAfterFailure({
+      responses: [httpError(401), jsonResponse(body)],
+    });
     expect(viaFallback.lines).toEqual([TITLE, row("w", 1, "warning", 10, "50")]);
   });
 });
 
+describe("forced refresh behind the panel command (public entry seam)", () => {
+  /** Single-window usage body; the panel shows the REMAINING percent. */
+  function bodyUsed(used: number): string {
+    return JSON.stringify({
+      limits: [
+        {
+          name: "w",
+          window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+          detail: { used, limit: 100 },
+        },
+      ],
+    });
+  }
 
+  it("forces a fresh exchange inside the attempt window and shows the freshest data", async () => {
+    const fake = makeFakePi({
+      responses: [jsonResponse(bodyUsed(85)), jsonResponse(bodyUsed(15))],
+    });
+    activate(fake);
+    await fake.invokeCommand("kimi-usage"); // read #1, shows 15% remaining
+    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "error", 3, "15")]);
+    await fake.invokeCommand("kimi-usage"); // hide
+    fake.clock.advance(30_000); // deep inside the 60s attempt window
+    await fake.invokeCommand("kimi-usage"); // reopen: #7 forces read #2 anyway
+    expect(fake.fetchCalls).toHaveLength(2); // bypassed lastAttemptAt AND the result TTL
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, row("w", 1, "accent", 17, "85")]);
+  });
+
+  it("a forced read stamps the attempt window, so auto triggers stay bounded", async () => {
+    const fake = makeFakePi(); // default endless 200 '{}' queue - counting fetches only
+    activate(fake);
+    await fake.invokeCommand("kimi-usage"); // forced read #1 @ t0
+    await fake.invokeCommand("kimi-usage"); // hide
+    fake.clock.advance(10_000);
+    await fake.invokeCommand("kimi-usage"); // forced read #2 @ t10 (inside window)
+    expect(fake.fetchCalls).toHaveLength(2);
+    fake.clock.advance(55_000); // t65: only 55s since the FORCED attempt
+    await fake.emit("agent_settled");
+    expect(fake.fetchCalls).toHaveLength(2); // suppressed: forced read stamped the gate
+    fake.clock.advance(10_000); // t75: 65s since t10 - window open again
+    await fake.emit("agent_settled");
+    expect(fake.fetchCalls).toHaveLength(3); // auto refresh bound resumes normally
+  });
+
+  it("invoking while a read is in flight JOINS that read: no second request, renders its outcome", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" }); // read #1 in flight, nothing cached
+    const showing = fake.invokeCommand("kimi-usage");
+    await fake.settle();
+    expect(fake.fetchCalls).toHaveLength(1); // joined the existing read - no second request
+    expect(fake.widgets).toHaveLength(0); // blocked on the read: nothing rendered yet
+    fake.fetchDeferreds[0]?.resolve(httpError(401));
+    await fake.settle(); // the joined read continues its own fallback exchange
+    expect(fake.fetchCalls).toHaveLength(2);
+    fake.fetchDeferreds[1]?.resolve(httpError(401));
+    await showing;
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "login required"]); // cause from the joined read
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // footer unchanged on failure
+  });
+
+  it("forced re-read of a failing read updates the cause row and keeps the broken bar", async () => {
+    const fake = makeFakePi({
+      responses: [httpError(401), httpError(401), httpError(402), httpError(402)],
+    });
+    activate(fake);
+    await fake.invokeCommand("kimi-usage");
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "login required"]);
+    fake.clock.advance(30_000);
+    await fake.invokeCommand("kimi-usage"); // hide
+    await fake.invokeCommand("kimi-usage"); // reopen inside the window: forced re-read
+    expect(fake.fetchCalls).toHaveLength(4); // exchange ran again despite the window
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "quota unavailable"]);
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // footer behavior on forced failure unchanged (#4)
+  });
+});
