@@ -185,4 +185,21 @@ describe("footer error state: persistence, throttle and model switching (public 
     expect(fake.fetchCalls).toHaveLength(3);
     expect(fake.latestStatus()).toBe(BAR_85); // and the success replaces the failure
   });
+
+  it("a successful read without a 5h window clears a stale broken bar (#8)", async () => {
+    // Success normally replaces the broken bar with data; when the payload has
+    // no 5h window there is nothing to draw - but leaving the OLD broken bar up
+    // claims a failure the latest read disproves. Success clears it instead.
+    const payload = JSON.parse(fixtureNormal) as { limits: unknown[] };
+    payload.limits = payload.limits.filter((row) => (row as { name: string }).name !== "5h");
+    const fake = makeFakePi({
+      responses: [new Error("network down"), jsonResponse(JSON.stringify(payload))],
+    });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" }); // failed read: broken bar
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+    expireTtl(fake);
+    await fake.emit("agent_settled"); // success with no renderable window
+    expect(fake.statuses.map((s) => s.text)).toEqual([BAR_ERROR, undefined]); // cleared, not left up
+  });
 });

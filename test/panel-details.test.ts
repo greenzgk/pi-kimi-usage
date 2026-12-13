@@ -11,7 +11,16 @@
  */
 import { describe, expect, it } from "vitest";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
-import { activate, BAR_ERROR, httpError, jsonResponse, row, TITLE } from "./helpers.ts";
+import {
+  activate,
+  BAR_85,
+  BAR_ERROR,
+  fixtureNormal,
+  httpError,
+  jsonResponse,
+  row,
+  TITLE,
+} from "./helpers.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -309,15 +318,23 @@ describe("panel failure causes (public entry seam)", () => {
     expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
   });
 
-  it("uses the FINAL outcome of the fallback exchange: later status or success wins", async () => {
+  it("prefers mapped causes: final answer wins, else the first mapped cause (#8-C)", async () => {
     // primary 401, fallback 402: the exchange ended on quota, not login
     const mixed = await panelAfterFailure({ responses: [httpError(401), httpError(402)] });
     expect(mixed.lines).toEqual([TITLE, "quota unavailable"]);
-    // primary 401, fallback transport throw: the last hop was unreachable
+    // primary 401, fallback transport throw: the final answer is UNMAPPED, so
+    // the exchange's first mapped cause wins - the story the user can act on
+    // is the 401, not the second host's silence (#8-C inverted #7's literal
+    // 'last hop' reading for exactly this case).
     const lastThrow = await panelAfterFailure({
       responses: [httpError(401), new Error("socket hang up")],
     });
-    expect(lastThrow.lines).toEqual([TITLE, "network unreachable"]);
+    expect(lastThrow.lines).toEqual([TITLE, "login required"]);
+    // primary 500 (unmapped), fallback 403: the final answer names quota - it wins
+    const firstUnmapped = await panelAfterFailure({
+      responses: [httpError(500), httpError(403)],
+    });
+    expect(firstUnmapped.lines).toEqual([TITLE, "quota unavailable"]);
     // primary 500, fallback 200: success - the panel renders data, no cause row
     const body = JSON.stringify({
       limits: [
@@ -414,5 +431,38 @@ describe("forced refresh behind the panel command (public entry seam)", () => {
     expect(fake.fetchCalls).toHaveLength(4); // exchange ran again despite the window
     expect(fake.latestWidget()?.lines).toEqual([TITLE, "quota unavailable"]);
     expect(fake.latestStatus()).toBe(BAR_ERROR); // footer behavior on forced failure unchanged (#4)
+  });
+
+  it("renders the generic cause row when a joined read is abandoned and replaced while waiting (#8-A)", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" }); // read #1 in flight, nothing cached
+    const showing = fake.invokeCommand("kimi-usage"); // joins read #1
+    await fake.settle();
+    expect(fake.widgets).toHaveLength(0); // blocked on the read
+    fake.clock.advance(60_001); // past read #1's deadline AND the attempt window
+    await fake.emit("agent_settled"); // abandons #1; the open gate starts read #2
+    expect(fake.fetchCalls).toHaveLength(2); // read #2 owns the slot, still pending
+    await showing; // #1's abort woke the joiner - it must render an honest row,
+    // not vanish: the read it joined failed (abandoned) and a newer one is
+    // running. The abandonment records no cause (unmapped), so the joined
+    // read honestly renders the generic row - and crucially renders at all.
+    expect(fake.latestWidget()?.lines).toEqual([TITLE, "usage unavailable"]);
+  });
+
+  it("a turn that starts while a forced read is pending takes over the panel open (#8-B)", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    const showing = fake.invokeCommand("kimi-usage"); // forced read pending
+    await fake.settle();
+    expect(fake.fetchCalls).toHaveLength(1);
+    await fake.emit("agent_start", {}); // the user starts a turn while the panel waits
+    expect(fake.widgets).toHaveLength(0);
+    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    await showing;
+    // The read landed AFTER the turn began: showing it now would paint the
+    // panel mid-turn - exactly what agent_start hides. The footer takes it.
+    expect(fake.widgets).toHaveLength(0);
+    expect(fake.latestStatus()).toBe(BAR_85);
   });
 });

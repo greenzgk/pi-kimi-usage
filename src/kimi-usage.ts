@@ -318,26 +318,6 @@ function kimiFooterActive(ctx: ExtensionContext): boolean {
   return ctx.model?.provider === PROVIDER_ID;
 }
 
-/** Render the cached/successful read's 5h window into the footer (if present). */
-function renderFooterFromRead(ctx: ExtensionContext, usage: UsageRead): void {
-  if (!kimiFooterActive(ctx)) return;
-  const five = usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
-  if (five === undefined) return;
-  ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
-}
-
-/**
- * The broken bar (#4, story 16): [??????]•5h - a failed read means the data
- * behind the bar is broken, and silence must never be ambiguous. Lossy on
- * purpose: the exact cause belongs to the panel (#7), never the footer.
- */
-function renderFooterError(ctx: ExtensionContext): void {
-  if (!kimiFooterActive(ctx)) return;
-  ctx.ui.setStatus(
-    STATUS_KEY,
-    footerFrame(ctx.ui.theme, ctx.ui.theme.fg("error", "?".repeat(FOOTER_CELLS)), ""),
-  );
-}
 
 function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
   const fill = fillCells(remainingPercent, FOOTER_CELLS);
@@ -542,6 +522,49 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         : undefined;
 
     /**
+     * Whether the footer currently shows one of OUR renders (#8). Tracking it
+     * lets a SUCCESSFUL read with no 5h window clear a stale bar (e.g. the
+     * broken bar left by the previous failed read) instead of silently leaving
+     * it up - while still never writing before the first renderable outcome
+     * (footer-bar: a first read without a 5h window leaves no trace at all).
+     */
+    let footerShown = false;
+    /**
+     * Render the cached/successful read's 5h window into the footer. A success
+     * whose payload carries no 5h window CLEARS a stale bar (#8): the latest
+     * outcome is success, so an old broken bar would claim a failure that was
+     * just disproven. Returns whether a bar is on screen now.
+     */
+    const renderFooterFromRead = (ctx: ExtensionContext, usage: UsageRead): boolean => {
+      if (!kimiFooterActive(ctx)) return footerShown; // not our row to draw or clear
+      const five = usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
+      if (five === undefined) {
+        if (footerShown) {
+          ctx.ui.setStatus(STATUS_KEY, undefined);
+          footerShown = false;
+        }
+        return false;
+      }
+      ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
+      footerShown = true;
+      return true;
+    };
+    /**
+     * The broken footer bar (#4, story 16): [??????]•5h - a failed read means
+     * the data behind the bar is broken, and silence must never be ambiguous.
+     * Lossy on purpose: the exact cause belongs to the panel (#7), never the
+     * footer.
+     */
+    const renderFooterError = (ctx: ExtensionContext): void => {
+      if (!kimiFooterActive(ctx)) return;
+      ctx.ui.setStatus(
+        STATUS_KEY,
+        footerFrame(ctx.ui.theme, ctx.ui.theme.fg("error", "?".repeat(FOOTER_CELLS)), ""),
+      );
+      footerShown = true;
+    };
+
+    /**
      * A read attempt just failed (#4): mark the footer's latest outcome broken
      * and show the broken bar. Never touches the attempt gate or the success
      * cache - the gate already counts this attempt (lastAttemptAt was set at
@@ -596,6 +619,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         if (ctx.model?.provider !== PROVIDER_ID) {
           if (lastKimiActive) ctx.ui.setStatus(STATUS_KEY, undefined);
           lastKimiActive = false;
+          footerShown = false; // the bar left the screen with the model (#8)
           return;
         }
         lastKimiActive = true;
@@ -704,11 +728,22 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             return got;
           } catch {
             if (abandoned()) return undefined; // our own abort: counted failed at abandon time (#4)
-            failFooter(ctx, CAUSE_NETWORK); // #4: transport failure - the read failed
+            // #4 + #8-C: a named cause from earlier in the exchange outranks
+            // the generic network row; only a pure transport story says network.
+            failFooter(ctx, firstMappedCause ?? CAUSE_NETWORK);
             return undefined;
           }
         };
         let host = stickyHost; // sticky-or-primary (#5); set on success below
+        /**
+         * #8-C: the FIRST mapped cause seen in this exchange - the primary's
+         * status, recorded before the fallback runs. When the exchange's FINAL
+         * answer is unmapped (transport throw or unnamed status) this wins over
+         * the generic reading: primary 401 + fallback unreachable is a 'login
+         * required' story, not a network one. A mapped FINAL answer still wins
+         * outright (#7: a later answer supersedes an earlier one).
+         */
+        let firstMappedCause: string | undefined;
         const first = await attempt(host);
         if (first === undefined) return; // failure rendered, or this run was superseded
         let response = first;
@@ -724,17 +759,20 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             return;
           }
           host = host === PRIMARY_HOST ? FALLBACK_HOST : PRIMARY_HOST;
+          firstMappedCause = causeForStatus(response.status); // #8-C, see above
           const second = await attempt(host);
           if (second === undefined) return; // failure rendered, or this run was superseded
           response = second;
           // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read -
-          // here that means BOTH hosts refused. Decision (#7): the cause shown
-          // is the FINAL answer of the exchange (this response's status), so
-          // primary 401 + fallback 402 reports 'quota unavailable' - the last
-          // answer is what the user would act on. The footer stays lossy, so
-          // every refused status still renders the same broken bar.
+          // here that means BOTH hosts refused. Decision (#7 + #8-C): the
+          // FINAL answer's mapped cause wins outright (primary 401 + fallback
+          // 402 is 'quota unavailable' - the last answer is what the user
+          // would act on); when the final answer is unmapped, the FIRST mapped
+          // cause of the exchange takes over instead of the generic row. The
+          // footer stays lossy, so every refused status renders the same
+          // broken bar.
           if (!response.ok) {
-            failFooter(ctx, causeForStatus(response.status));
+            failFooter(ctx, causeForStatus(response.status) ?? firstMappedCause);
             return;
           }
         }
@@ -790,8 +828,22 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
      *   'quota unavailable', 'network unreachable') or the generic
      *   "usage unavailable"; expired stale data is NOT shown on failure
      *   (honest over stale).
+     * - #8: a turn starting while a forced read is pending CANCELS the panel
+     *   open (turnEpoch check after the await) - the read still updates the
+     *   footer when it lands, but a panel resurrected mid-turn would contradict
+     *   the hide-on-agent_start lifecycle; and a join whose read was abandoned
+     *   and replaced renders the generic cause row instead of staying silent.
      */
     let panelVisible = false;
+    /**
+     * Turn counter (#8-B): bumped by every agent_start. The panel command
+     * captures it before forcing a read; if a turn starts while the read is
+     * pending, the panel open is taken over - the panel's whole lifecycle is
+     * "hidden while a turn runs", so painting when the read lands would
+     * resurrect what agent_start just hid, mid-turn. The footer is unaffected:
+     * it updates whenever a read lands, turn or not.
+     */
+    let turnEpoch = 0;
     const showPanel = (ctx: ExtensionContext, lines: string[]): void => {
       panelVisible = true;
       ctx.ui.setWidget(PANEL_WIDGET_KEY, lines, { placement: "aboveEditor" });
@@ -811,23 +863,29 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           hidePanel(ctx); // re-invoking hides
           return;
         }
+        const epoch = turnEpoch; // #8-B: a turn starting during the read takes over
         await refresh(ctx, { force: true }); // force (#7): always a fresh exchange, or join
+        if (turnEpoch !== epoch) return; // #8-B: a new turn started while we waited
         const cached = freshRead();
         if (cached !== undefined) {
           showPanel(ctx, panelLines(ctx.ui.theme, cached, now()));
           return;
         }
-        // Defensive: only reachable if a past-deadline abandonment handed the
-        // slot to a newer read while we waited - that read's own outcome will
-        // render the footer; the panel says nothing yet.
-        if (inflight !== undefined) return;
+        // #8: a past-deadline abandonment may have handed the slot to a newer
+        // read while we waited - that read owns the FOOTER from now on, but
+        // the panel already owes the user an answer: the joined read failed,
+        // so render the cause (generic when unmapped). The old early-return
+        // on an active replacement read left the command silently doing
+        // nothing - a user asking never gets silence.
         // #7: mapped cause when the failed read names one, else the generic row.
         showPanel(ctx, [PANEL_TITLE, failureCause ?? PANEL_UNAVAILABLE]);
       },
     });
 
-    // Starting a new agent turn hides the snapshot (#6 acceptance).
+    // Starting a new agent turn hides the snapshot (#6 acceptance) and takes
+    // over any panel open still waiting on its read (#8-B).
     pi.on("agent_start", (_event, ctx) => {
+      turnEpoch += 1;
       hidePanel(ctx);
     });
 
