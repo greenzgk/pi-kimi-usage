@@ -38,6 +38,29 @@ export interface RecordedStatus {
   at: number;
 }
 
+/**
+ * One ctx.ui.setWidget call, mirroring the real signature
+ * setWidget(key, content: string[] | undefined, options?: { placement }) —
+ * real API: pi dist/core/extensions/types.d.ts (ExtensionUIContext.setWidget).
+ * lines === undefined is a clear (content undefined); the component-factory
+ * overload is not exercised by the extension.
+ */
+export interface RecordedWidget {
+  key: string;
+  lines: string[] | undefined;
+  /** The real API defaults an omitted placement to "aboveEditor". */
+  placement: "aboveEditor" | "belowEditor";
+  at: number;
+}
+
+/** A pi.registerCommand registration as the real API captures it
+ * (RegisteredCommand minus name/sourceInfo). */
+export interface RecordedCommand {
+  name: string;
+  description?: string;
+  handler: (args: string, ctx: ExtensionContext) => Promise<void>;
+}
+
 export interface FakeOptions {
   provider?: string;
   modelId?: string;
@@ -90,6 +113,14 @@ export interface FakePi {
   latestStatus(): string | undefined;
   /** Just the status texts, in order. */
   statusTexts(): (string | undefined)[];
+  /** Every setWidget call in order (clears included, lines undefined). */
+  widgets: RecordedWidget[];
+  /** The most recent setWidget call, if any. */
+  latestWidget(): RecordedWidget | undefined;
+  /** Commands registered via pi.registerCommand, keyed by name. */
+  commands: Map<string, RecordedCommand>;
+  /** Invoke a registered command exactly like pi does (args default ""). */
+  invokeCommand(name: string, args?: string): Promise<void>;
   setModel(provider: string, id?: string): void;
   setAuth(auth: FakeOptions["auth"]): void;
   /** fetch to inject into createKimiUsageExtension({ fetch }). */
@@ -113,6 +144,8 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
   const fetchCalls: RecordedFetch[] = [];
   const fetchDeferreds: ControlledFetch[] = [];
   const statuses: RecordedStatus[] = [];
+  const widgets: RecordedWidget[] = [];
+  const commands = new Map<string, RecordedCommand>();
   // "auth" in options distinguishes an explicit `auth: undefined` (resolution
   // fails, like an unconfigured provider) from the option simply not being passed.
   let auth: FakeOptions["auth"] = "auth" in options ? options.auth : { apiKey: "fake-token-1" };
@@ -140,6 +173,9 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
       list.push(handler);
       handlers.set(event, list);
     },
+    registerCommand(name: string, options: Omit<RecordedCommand, "name">): void {
+      commands.set(name, { name, ...options });
+    },
   } as unknown as ExtensionAPI;
 
   const ctx = {
@@ -157,7 +193,18 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
       setStatus(key: string, text: string | undefined) {
         statuses.push({ key, text, at: clock.now() });
       },
-      setWidget() {},
+      setWidget(
+        key: string,
+        content: string[] | undefined,
+        options?: { placement?: "aboveEditor" | "belowEditor" },
+      ) {
+        widgets.push({
+          key,
+          lines: Array.isArray(content) ? [...content] : undefined,
+          placement: options?.placement ?? "aboveEditor",
+          at: clock.now(),
+        });
+      },
       notify() {},
       theme: {
         // Tag colored segments so tests can assert color roles inside the exact
@@ -229,6 +276,14 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
     for (let i = 0; i < 16; i++) await Promise.resolve();
   }
 
+  /** Command handlers are async and pi awaits them; drain like emit does. */
+  async function invokeCommand(name: string, args = ""): Promise<void> {
+    const command = commands.get(name);
+    if (command === undefined) throw new Error(`command not registered: ${name}`);
+    await Promise.resolve(command.handler(args, ctx));
+    await settle();
+  }
+
   return {
     api,
     ctx,
@@ -238,6 +293,10 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
     statuses,
     latestStatus: () => statuses.at(-1)?.text,
     statusTexts: () => statuses.map((s) => s.text),
+    widgets,
+    latestWidget: () => widgets.at(-1),
+    commands,
+    invokeCommand,
     setModel(provider: string, id = "model") {
       model.provider = provider;
       model.id = id;

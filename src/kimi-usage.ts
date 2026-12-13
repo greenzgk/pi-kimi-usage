@@ -7,7 +7,7 @@
  * Error state + model-switch gating hardening: ticket 4 (broken bar on any
  * failed read, last-outcome-wins persistence; see the footerError decision).
  * Region fallback (api.kimi.ai sticky host): ticket 5.
- * /kimi-usage detail panel: tickets 6-7.
+ * /kimi-usage snapshot panel: ticket 6 (panel details: ticket 7).
  *
  * Design notes:
  * - Single buildless TS module, intended to be symlinked into ~/.pi/agent/extensions/.
@@ -27,8 +27,23 @@
  *   each fetch; stickiness follows the last SUCCESSFUL read only - a both-fail,
  *   abandoned or past-deadline exchange leaves it unchanged; the sticky host is
  *   process-lifetime state (module instance), reset by nothing.
+ * - Panel (#6): /kimi-usage renders a static snapshot widget above the editor.
+ *   Documented decisions: the command handler AWAITS the policy-gated read -
+ *   a fresh cached read renders immediately (no request), an expired cache
+ *   re-reads and the panel renders only when that read lands (no stale
+ *   re-render, no loading row); a late arrival never updates an open panel -
+ *   that is what "static snapshot" means - late reads move the footer only.
+ *   Invoking while a read is in flight with nothing cached is a silent no-op.
+ *   A failed read shows a minimal "usage unavailable" row (per-cause text is
+ *   #7). The panel resolves kimi auth directly so it works under ANY model;
+ *   the footer stays kimi-only (panel reads skip the model gate; footer
+ *   renders keep guarding internally).
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 
 // ----------------------------------------------------------------- constants ---
 const PROVIDER_ID = "kimi-coding";
@@ -42,6 +57,16 @@ const FOOTER_CELLS = 6;
 const ACCENT_ABOVE = 50;
 const ERROR_BELOW = 20;
 const LABEL_5H = "5h";
+/** Panel (#6): widget key and 20-cell snapshot bar width. */
+const PANEL_WIDGET_KEY = "kimi-usage";
+const PANEL_CELLS = 20;
+const PANEL_TITLE = "Kimi usage";
+/** Minimal failure row; per-cause reasons ("login required", HTTP statuses) are #7. */
+const PANEL_UNAVAILABLE = "usage unavailable";
+/** Row template from the spec story - "name -> bar ->  85%" with literal arrow separators. */
+const PANEL_SEPARATOR = " → ";
+/** Derived window label when the payload has no name: duration + unit suffix (45m, 5h, 30d, 1w). */
+const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
 const FIXED_POINT_CENTS = 1_000_000;
 /**
@@ -275,6 +300,49 @@ function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercen
   );
 }
 
+// ------------------------------------------------------------------ panel render --
+/** Display label for a window: the payload's name if present, else duration+unit. */
+function windowLabel(window: UsageWindow): string {
+  return window.name ?? `${window.duration}${UNIT_SUFFIX[window.unit]}`;
+}
+
+/** 20-cell snapshot bar: the filled ▰ run carries the threshold role, empty ▱ are dim. */
+function panelBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
+  const fill = Math.min(
+    PANEL_CELLS,
+    Math.max(0, Math.round((remainingPercent / 100) * PANEL_CELLS)),
+  );
+  return (
+    theme.fg(fillColorRole(remainingPercent), "▰".repeat(fill)) +
+    theme.fg("dim", "▱".repeat(PANEL_CELLS - fill))
+  );
+}
+
+/**
+ * Snapshot rows: title, then the summary row (the payload's monthly aggregate,
+ * when present) and one row per limit window. Names are padStart-aligned to the
+ * widest label and percents padStart(4), so mixed rows right-align:
+ * "usage → ▰▰▱... →  88%". Zero-length runs still render (empty tag), matching
+ * the footer's run rendering.
+ */
+function panelLines(theme: ExtensionContext["ui"]["theme"], usage: UsageRead): string[] {
+  const rows = usage.summary === null ? usage.windows : [usage.summary, ...usage.windows];
+  const nameWidth = rows.reduce((widest, row) => Math.max(widest, windowLabel(row).length), 0);
+  return [
+    PANEL_TITLE,
+    ...rows.map((row) => {
+      const percent = `${Math.round(row.remainingPercent)}%`;
+      return (
+        windowLabel(row).padStart(nameWidth) +
+        PANEL_SEPARATOR +
+        panelBar(theme, row.remainingPercent) +
+        PANEL_SEPARATOR +
+        percent.padStart(4)
+      );
+    }),
+  ];
+}
+
 // --------------------------------------------------------------------- header --
 function headerValue(headers: unknown, wanted: string): string | undefined {
   if (headers === null || typeof headers !== "object") return undefined;
@@ -385,21 +453,35 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       if (cached !== undefined) renderFooterFromRead(ctx, cached);
     };
 
-    const refresh = async (ctx: ExtensionContext): Promise<void> => {
+    /**
+     * Policy-gated read (#3/#4/#5) shared by the event triggers and the panel
+     * command (#6). panel=true flips two things: the kimi-model entry gate is
+     * skipped (the panel resolves kimi auth directly, so it works while any
+     * model is active), and the footer-only convenience renders - the
+     * last-outcome re-render of a suppressed trigger and the fresh-cache
+     * re-render - are skipped: the command handler renders the panel from the
+     * resulting state instead. Real renders (this read's own success/failure)
+     * still update the footer, whose own kimi gate keeps a panel read under a
+     * foreign model from touching it.
+     */
+    const refresh = async (ctx: ExtensionContext, panel = false): Promise<void> => {
       if (!ctx.hasUI) return;
-      if (ctx.model?.provider !== PROVIDER_ID) {
-        if (lastKimiActive) ctx.ui.setStatus(STATUS_KEY, undefined);
-        lastKimiActive = false;
-        return;
+      if (!panel) {
+        if (ctx.model?.provider !== PROVIDER_ID) {
+          if (lastKimiActive) ctx.ui.setStatus(STATUS_KEY, undefined);
+          lastKimiActive = false;
+          return;
+        }
+        lastKimiActive = true;
       }
-      lastKimiActive = true;
 
       if (inflight !== undefined) {
         if (!pastDeadline(inflight.startedAt)) {
           // Someone else already reads: no second request. The last outcome
           // (broken bar, or the fresh success bar) is re-rendered so a model
-          // switch shows the right bar immediately.
-          renderLastOutcome(ctx);
+          // switch shows the right bar immediately. A panel trigger renders
+          // nothing here: the command handler decides from cache/inflight state (#6).
+          if (!panel) renderLastOutcome(ctx);
           return;
         }
         // Past the 15s deadline: abandon it - abandoning IS the read failing
@@ -418,7 +500,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       // not turn every trigger into a fresh request. The suppressed trigger
       // still re-renders the last outcome (#4: error bar after a failure).
       if (lastAttemptAt !== undefined && now() - lastAttemptAt < REFRESH_TTL_MS) {
-        renderLastOutcome(ctx);
+        if (!panel) renderLastOutcome(ctx);
         return;
       }
       // Result TTL: a successful read younger than 60s is rendered, no request
@@ -429,7 +511,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       // the error state first regardless.
       const cached = footerError ? undefined : freshRead();
       if (cached !== undefined) {
-        renderFooterFromRead(ctx, cached);
+        if (!panel) renderFooterFromRead(ctx, cached);
         return;
       }
 
@@ -538,6 +620,56 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         if (inflight?.token === token) inflight = undefined;
       }
     };
+
+    // ------------------------------------------------------------- panel (#6) ---
+    /**
+     * Snapshot panel visibility. Documented decisions (#6):
+     * - The command handler AWAITS refresh(ctx, true): a fresh cached read
+     *   renders immediately without a request; an expired cache re-reads under
+     *   the shared policy and renders ONLY when the read lands - an open or
+     *   absent panel is never pre-filled with stale data, and there is no
+     *   loading row. Once shown, the panel is a static snapshot: reads that
+     *   complete later update the footer only, never this widget.
+     * - Invoking while a read is in flight with nothing cached: silent no-op -
+     *   no second request, no widget (the footer already reflects the attempt).
+     * - A failed read shows the minimal title + "usage unavailable" rows;
+     *   expired stale data is NOT shown on failure (honest over stale).
+     */
+    let panelVisible = false;
+    const showPanel = (ctx: ExtensionContext, lines: string[]): void => {
+      panelVisible = true;
+      ctx.ui.setWidget(PANEL_WIDGET_KEY, lines, { placement: "aboveEditor" });
+    };
+    /** Idempotent: hiding a hidden - or never-shown - panel emits nothing at all. */
+    const hidePanel = (ctx: ExtensionContext): void => {
+      if (!panelVisible) return;
+      panelVisible = false;
+      ctx.ui.setWidget(PANEL_WIDGET_KEY, undefined);
+    };
+
+    pi.registerCommand("kimi-usage", {
+      description: "Show a snapshot of Kimi Code usage windows above the editor",
+      handler: async (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
+        if (!ctx.hasUI) return; // print/headless mode: nothing to draw
+        if (panelVisible) {
+          hidePanel(ctx); // re-invoking hides
+          return;
+        }
+        await refresh(ctx, true);
+        const cached = freshRead();
+        if (cached !== undefined) {
+          showPanel(ctx, panelLines(ctx.ui.theme, cached));
+          return;
+        }
+        if (inflight !== undefined) return; // a read is already running: stay silent
+        showPanel(ctx, [PANEL_TITLE, PANEL_UNAVAILABLE]);
+      },
+    });
+
+    // Starting a new agent turn hides the snapshot (#6 acceptance).
+    pi.on("agent_start", (_event, ctx) => {
+      hidePanel(ctx);
+    });
 
     // Fire-and-forget ON PURPOSE: real pi awaits each handler serially and
     // awaits the agent_settled emit before resolving idle. Returning the
