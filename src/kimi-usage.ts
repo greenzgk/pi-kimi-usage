@@ -851,7 +851,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
     let turnEpoch = 0;
     const showPanel = (ctx: ExtensionContext, lines: string[]): void => {
       panelVisible = true;
-      ctx.ui.setWidget(PANEL_WIDGET_KEY, lines, { placement: "aboveEditor" });
+      ctx.ui.setWidget(PANEL_WIDGET_KEY, lines);
     };
     /** Idempotent: hiding a hidden - or never-shown - panel emits nothing at all. */
     const hidePanel = (ctx: ExtensionContext): void => {

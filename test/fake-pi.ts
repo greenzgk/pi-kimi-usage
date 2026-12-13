@@ -5,7 +5,11 @@
  * footer status calls (key + text + clock stamp; color roles preserved via tagged
  * segments, see fg below). No internals touched.
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import type { KimiUsageExtensionDeps } from "../src/kimi-usage.ts";
 
 /** Fixed, controllable clock origin so timing assertions are deterministic. */
@@ -53,8 +57,6 @@ export interface RecordedWidget {
   at: number;
 }
 
-/** A pi.registerCommand registration as the real API captures it
- * (RegisteredCommand minus name/sourceInfo). */
 /** One ctx.ui.notify call; the fake records notifications too (#8 leak sweep). */
 export interface RecordedNotification {
   message: string;
@@ -62,10 +64,12 @@ export interface RecordedNotification {
   at: number;
 }
 
+/** A pi.registerCommand registration as the real API captures it
+ * (RegisteredCommand minus name/sourceInfo). */
 export interface RecordedCommand {
   name: string;
   description?: string;
-  handler: (args: string, ctx: ExtensionContext) => Promise<void>;
+  handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
 
 export interface FakeOptions {
@@ -292,7 +296,9 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
   async function invokeCommand(name: string, args = ""): Promise<void> {
     const command = commands.get(name);
     if (command === undefined) throw new Error(`command not registered: ${name}`);
-    await Promise.resolve(command.handler(args, ctx));
+    // Same boundary cast as the event handlers: the fake ctx carries no command
+    // surface, but the registered handler is typed like the real one.
+    await Promise.resolve(command.handler(args, ctx as unknown as ExtensionCommandContext));
     await settle();
   }
 
