@@ -9,7 +9,16 @@
  */
 import { describe, expect, it } from "vitest";
 import { makeFakePi } from "./fake-pi.ts";
-import { BAR_85, BAR_ERROR, activate, fixtureNormal, httpError, jsonResponse, selectModel } from "./helpers.ts";
+import {
+  BAR_85,
+  BAR_ERROR,
+  activate,
+  expireTtl,
+  fixtureNormal,
+  httpError,
+  jsonResponse,
+  selectModel,
+} from "./helpers.ts";
 
 describe("footer error state: failed reads render the broken bar (public entry seam)", () => {
   it("renders the broken bar when the API answers 401, 402 or 403", async () => {
@@ -77,5 +86,96 @@ describe("footer error state: failed reads render the broken bar (public entry s
     fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
     await fake.settle();
     expect(fake.latestStatus()).toBe(BAR_85);
+  });
+});
+
+describe("footer error state: persistence, throttle and model switching (public entry seam)", () => {
+  it("renders the broken bar when a trigger abandons a hung read at the deadline", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" });
+    expect(fake.statuses).toHaveLength(0); // in flight: still silent
+
+    fake.clock.advance(15_001); // read is past its 15s deadline
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.fetchCalls[0]?.signal?.aborted).toBe(true);
+    expect(fake.fetchCalls).toHaveLength(1); // the abandoned attempt still owns the attempt TTL
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // abandonment IS a failed read (#4)
+
+    // The abandoned read lands late with good data: superseded, it renders
+    // nothing (token guard) and must not revive a success over the error state.
+    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    await fake.settle();
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // and nothing was cached from it
+  });
+
+  it("renders the broken bar when a read completes past the deadline", async () => {
+    const fake = makeFakePi({ controlled: true });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" });
+    fake.clock.advance(15_001);
+    fake.fetchDeferreds[0]?.resolve(jsonResponse(fixtureNormal));
+    await fake.settle();
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // slow completion = failed read (#4)
+
+    // Not cached: in-TTL triggers keep showing the broken bar, no request.
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+  });
+
+  it("keeps the broken bar until a successful read replaces it (decision: last outcome wins)", async () => {
+    const fake = makeFakePi({
+      responses: [
+        jsonResponse(fixtureNormal),
+        new Error("network down"),
+        jsonResponse(fixtureNormal),
+      ],
+    });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" });
+    expect(fake.latestStatus()).toBe(BAR_85);
+
+    expireTtl(fake);
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+
+    // THE decision: suppressed in-TTL triggers re-render the BROKEN bar,
+    // not the stale 85% success from before the failure - and they still
+    // start no request (the error state cannot bypass the attempt gate).
+    fake.clock.advance(10_000);
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+    await selectModel(fake, "kimi-coding");
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+    expect(fake.fetchCalls).toHaveLength(2); // one failed attempt, no retries
+
+    expireTtl(fake); // next trigger starts a fresh attempt: it succeeds
+    await fake.emit("agent_settled", { aborted: false });
+    expect(fake.fetchCalls).toHaveLength(3);
+    expect(fake.latestStatus()).toBe(BAR_85); // success replaces the failure
+  });
+
+  it("model round trip after a failure: switch away clears, switch back re-shows the broken bar", async () => {
+    const fake = makeFakePi({ responses: [httpError(401), jsonResponse(fixtureNormal)] });
+    activate(fake);
+    await fake.emit("session_start", { reason: "startup" });
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
+
+    await selectModel(fake, "anthropic");
+    expect(fake.latestStatus()).toBeUndefined(); // cleared, not a broken bar under another provider
+    expect(fake.fetchCalls).toHaveLength(1);
+
+    await selectModel(fake, "kimi-coding");
+    expect(fake.fetchCalls).toHaveLength(1); // in-TTL switch back: no request
+    expect(fake.latestStatus()).toBe(BAR_ERROR); // re-rendered from the error state, not silence
+
+    expireTtl(fake);
+    await selectModel(fake, "anthropic");
+    await selectModel(fake, "kimi-coding");
+    expect(fake.fetchCalls).toHaveLength(2); // outside the TTL: the switch back reads fresh
+    expect(fake.latestStatus()).toBe(BAR_85); // and the success replaces the failure
   });
 });

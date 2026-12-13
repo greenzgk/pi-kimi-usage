@@ -346,6 +346,22 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       renderFooterError(ctx);
     };
 
+    /**
+     * Re-render the footer for a trigger that starts no request (#4 decision:
+     * last outcome wins). The broken bar when the latest attempt failed - a
+     * suppressed trigger must not revive a success the failed attempt
+     * dethroned - else the last successful read while it is still fresh, so a
+     * model switch back shows the bar immediately.
+     */
+    const renderLastOutcome = (ctx: ExtensionContext): void => {
+      if (footerError) {
+        renderFooterError(ctx);
+        return;
+      }
+      const cached = freshRead();
+      if (cached !== undefined) renderFooterFromRead(ctx, cached);
+    };
+
     const refresh = async (ctx: ExtensionContext): Promise<void> => {
       if (!ctx.hasUI) return;
       if (ctx.model?.provider !== PROVIDER_ID) {
@@ -357,32 +373,38 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
       if (inflight !== undefined) {
         if (!pastDeadline(inflight.startedAt)) {
-          // Someone else already reads: no second request. A fresh cached read
-          // is still re-rendered so a model switch shows the bar immediately.
-          const cached = freshRead();
-          if (cached !== undefined) renderFooterFromRead(ctx, cached);
+          // Someone else already reads: no second request. The last outcome
+          // (broken bar, or the fresh success bar) is re-rendered so a model
+          // switch shows the right bar immediately.
+          renderLastOutcome(ctx);
           return;
         }
-        // Past the 15s deadline: abandon it. abort() cancels the real request;
-        // clearing the slot counts the read as failed (nothing cached, footer
-        // keeps its last good bar). The abandoned run exits silently on its
-        // token guard whenever it lands.
+        // Past the 15s deadline: abandon it - abandoning IS the read failing
+        // (#4): the footer's latest outcome is now broken, rendered below by
+        // whichever path this trigger takes (a replacement attempt's own
+        // outcome replaces it again when that read lands). The abandoned run
+        // exits silently on its token guard whenever it lands - a late
+        // success must not revive itself over the error state.
         inflight.controller.abort();
         inflight = undefined;
+        footerError = true;
       }
 
       // Attempt gate: at most one read per TTL since the last attempt START,
       // counted even when that attempt failed - a failing API (401, DNS) must
-      // not turn every trigger into a fresh request. The last good bar, if still
-      // fresh, is re-rendered instead.
+      // not turn every trigger into a fresh request. The suppressed trigger
+      // still re-renders the last outcome (#4: error bar after a failure).
       if (lastAttemptAt !== undefined && now() - lastAttemptAt < REFRESH_TTL_MS) {
-        const cached = freshRead();
-        if (cached !== undefined) renderFooterFromRead(ctx, cached);
+        renderLastOutcome(ctx);
         return;
       }
       // Result TTL: a successful read younger than 60s is rendered, no request
       // (reachable when the attempt gate is open but the cache is still fresh).
-      const cached = freshRead();
+      // A failure always outranks the cache; footerError + a fresh success
+      // cache is in fact unreachable (attempts are >= TTL apart, so the cache
+      // of the read before a failed attempt has aged out), but the guard keeps
+      // the error state first regardless.
+      const cached = footerError ? undefined : freshRead();
       if (cached !== undefined) {
         renderFooterFromRead(ctx, cached);
         return;
@@ -445,7 +467,10 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         }
         if (abandoned()) return;
         if (pastDeadline(startedAt)) {
-          return; // exceeded 15s: abandoned, counted failed - no cache, no render
+          // #4: finished past the 15s deadline - the read failed: broken bar,
+          // nothing cached (a slow answer is too old to trust either).
+          failFooter(ctx);
+          return;
         }
         const usage = parseUsagePayload(payload);
         if (usage === null) {
