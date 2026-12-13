@@ -7,6 +7,14 @@ import { readFileSync } from "node:fs";
 import { createKimiUsageExtension } from "../src/kimi-usage.ts";
 import type { FakePi } from "./fake-pi.ts";
 
+/**
+ * The extension renders panel reset times with LOCAL Date methods on the
+ * epoch instant (#7 decision: the user wall clock wins over the API zone).
+ * Pinning the suite process to UTC makes those strings deterministic on every
+ * host; the extension itself stays timezone-agnostic.
+ */
+process.env.TZ = "UTC";
+
 export const fixtureNormal = readFileSync(
   new URL("./fixtures/usages-normal.json", import.meta.url),
   "utf8",

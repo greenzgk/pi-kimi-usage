@@ -65,6 +65,11 @@ const PANEL_TITLE = "Kimi usage";
 const PANEL_UNAVAILABLE = "usage unavailable";
 /** Row template from the spec story - "name -> bar ->  85%" with literal arrow separators. */
 const PANEL_SEPARATOR = " → ";
+/** Panel (#7): reset column word, and the threshold AT which the date form starts ("resets Mon D"). */
+const RESET_WORD = "resets";
+const RESET_DATE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+/** English month abbreviations for the date form - the UI language is English, and this keeps the label locale-independent. */
+const MONTH_ABBREVIATIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** Derived window label when the payload has no name: duration + unit suffix (45m, 5h, 30d, 1w). */
 const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
@@ -319,25 +324,57 @@ function panelBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: numb
 }
 
 /**
+ * The row's reset column (#7), computed against the injected clock and rendered
+ * with LOCAL Date methods on the epoch instant - documented decision: the user
+ * wall clock wins over whatever zone the API stamps (the test suite pins
+ * process.env.TZ, so expectations stay host-independent). Under 24h away:
+ * "resets HH:MM", zero-padded 24h clock. From 24h: "resets Mon D" - exactly
+ * 24h away belongs to the DATE form (inclusive boundary, pinned by tests).
+ * Absent or unparsable resetTime: no column at all. A resetTime already past
+ * counts as "under 24h away" and renders its clock form unchanged (the row
+ * shows what the API stamped; deciding the window actually reset is the
+ * payload's problem, not the panel's).
+ */
+function resetLabel(resetAt: string | undefined, nowMs: number): string | undefined {
+  if (resetAt === undefined) return undefined;
+  const resetMs = Date.parse(resetAt);
+  if (!Number.isFinite(resetMs)) return undefined;
+  const when = new Date(resetMs);
+  if (resetMs - nowMs >= RESET_DATE_THRESHOLD_MS) {
+    return `${RESET_WORD} ${MONTH_ABBREVIATIONS[when.getMonth()]} ${when.getDate()}`;
+  }
+  const hh = String(when.getHours()).padStart(2, "0");
+  const mm = String(when.getMinutes()).padStart(2, "0");
+  return `${RESET_WORD} ${hh}:${mm}`;
+}
+
+/**
  * Snapshot rows: title, then the summary row (the payload's monthly aggregate,
  * when present) and one row per limit window. Names are padStart-aligned to the
  * widest label and percents padStart(4), so mixed rows right-align:
- * "usage → ▰▰▱... →  88%". Zero-length runs still render (empty tag), matching
- * the footer's run rendering.
+ * "usage → ▰▰▱... →  88%". Rows carrying a usable resetAt get the reset column
+ * (#7): "... →  88% → resets 21:45". Zero-length runs still render (empty tag),
+ * matching the footer's run rendering.
  */
-function panelLines(theme: ExtensionContext["ui"]["theme"], usage: UsageRead): string[] {
+function panelLines(
+  theme: ExtensionContext["ui"]["theme"],
+  usage: UsageRead,
+  nowMs: number,
+): string[] {
   const rows = usage.summary === null ? usage.windows : [usage.summary, ...usage.windows];
   const nameWidth = rows.reduce((widest, row) => Math.max(widest, windowLabel(row).length), 0);
   return [
     PANEL_TITLE,
     ...rows.map((row) => {
       const percent = `${Math.round(row.remainingPercent)}%`;
+      const reset = resetLabel(row.resetAt, nowMs);
       return (
         windowLabel(row).padStart(nameWidth) +
         PANEL_SEPARATOR +
         panelBar(theme, row.remainingPercent) +
         PANEL_SEPARATOR +
-        percent.padStart(4)
+        percent.padStart(4) +
+        (reset === undefined ? "" : PANEL_SEPARATOR + reset)
       );
     }),
   ];
@@ -658,7 +695,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         await refresh(ctx, true);
         const cached = freshRead();
         if (cached !== undefined) {
-          showPanel(ctx, panelLines(ctx.ui.theme, cached));
+          showPanel(ctx, panelLines(ctx.ui.theme, cached, now()));
           return;
         }
         if (inflight !== undefined) return; // a read is already running: stay silent

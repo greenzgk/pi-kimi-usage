@@ -29,22 +29,32 @@ const UNAVAILABLE = "usage unavailable";
  * One panel row exactly as rendered: name left-padded (padStart) to the
  * column width, " → " separators, filled ▰ tagged with the threshold role,
  * empty ▱ dim, percent right-aligned to width 4 (the fake theme tags colors,
- * see fake-pi fg).
+ * see fake-pi fg), and the #7 reset column when the row carries a resetTime.
  */
-function row(label: string, width: number, role: string, fill: number, pct: string): string {
+function row(
+  label: string,
+  width: number,
+  role: string,
+  fill: number,
+  pct: string,
+  reset?: string,
+): string {
   return (
     `${label.padStart(width)} → ` +
-    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}`
+    `<<${role}:${"▰".repeat(fill)}>><<dim:${"▱".repeat(20 - fill)}>> → ${`${pct}%`.padStart(4)}` +
+    (reset === undefined ? "" : ` → ${reset}`)
   );
 }
 
-// The normal fixture renders: summary 'usage' 87.65% -> fill 18, 88%;
-// 5h 85% -> fill 17; week 60% -> fill 12. Name column width = 5 ("usage").
+// The normal fixture renders (CLOCK_START = 2026-12-13T00:00:00Z, TZ pinned to
+// UTC by helpers.ts): summary 'usage' 87.65% -> fill 18, 88%, reset +7d;
+// 5h 85% -> fill 17, reset +10h; week 60% -> fill 12, reset +7d.
+// Name column width = 5 ("usage"). Booster line added with #7's booster slice.
 const NORMAL_PANEL = [
   TITLE,
-  row("usage", 5, "accent", 18, "88"),
-  row("5h", 5, "accent", 17, "85"),
-  row("week", 5, "accent", 12, "60"),
+  row("usage", 5, "accent", 18, "88", "resets Dec 20"),
+  row("5h", 5, "accent", 17, "85", "resets 10:00"),
+  row("week", 5, "accent", 12, "60", "resets Dec 20"),
 ];
 
 describe("usage panel: command registration and opening (public entry seam)", () => {
