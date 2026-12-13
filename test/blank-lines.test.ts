@@ -3,7 +3,7 @@
  * including the one-line-guard exemption and the comment-zone behaviour.
  */
 import { RuleTester } from "vite-plus/lint/plugins-dev";
-import { describe, it, afterAll } from "vitest";
+import { describe, it } from "vitest";
 import { afterIfRule, beforeReturnRule } from "../lint/blank-lines.js";
 
 /** Join source-code lines written as an array, keeping fixtures readable. */
@@ -13,7 +13,6 @@ function src(lines: string[]): string {
 
 RuleTester.describe = describe;
 RuleTester.it = it;
-RuleTester.afterAll = afterAll;
 
 const ruleTester = new RuleTester();
 

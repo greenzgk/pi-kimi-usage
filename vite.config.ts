@@ -9,4 +9,9 @@ export default defineConfig({
       "blank/before-return": "error",
     },
   },
+  staged: {
+    // Pre-commit fast path: format and lint (with autofix) the staged files.
+    // Type-checking needs the whole project, so it runs in CI instead.
+    "*": "vp check --fix",
+  },
 });

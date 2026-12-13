@@ -66,3 +66,8 @@ the terminal UI (asserted by tests).
 - `pnpm exec tsc --noEmit` - types
 
 `npm run check` and `npm test` are shorthands for the first two.
+
+CI (GitHub Actions, `.github/workflows/ci.yml`) runs all three gates on every push and PR.
+For a local pre-commit fast path, run `vp hooks enable` once per clone: the hook then
+formats and lints the staged files (`vp staged`) before each commit; disable it per
+commit with `HUSKY=0 git commit` or per machine via `VP_GIT_HOOKS=0`.
