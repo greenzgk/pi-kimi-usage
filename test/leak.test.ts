@@ -8,7 +8,7 @@
  * payload (parse only lifts whitelisted fields - nothing else is rendered).
  */
 import { expect, it } from "vitest";
-import { activate, BAR_ERROR, expireTtl, fixtureNormal, jsonResponse } from "./helpers.ts";
+import { activate, BAR_ERROR, expireTtl, fixtureNormal } from "./helpers.ts";
 import { makeFakePi, type FakePi, type RecordedFetch } from "./fake-pi.ts";
 
 const TOKEN = "tok-SUPERSECRET-8f31a2";
@@ -20,10 +20,9 @@ function leakySuccess(): Response {
   return new Response(JSON.stringify(payload), { status: 200 });
 }
 function refused(status: number): Response {
-  return new Response(
-    JSON.stringify({ error: { message: "refused: " + TOKEN + " " + BODY } }),
-    { status },
-  );
+  return new Response(JSON.stringify({ error: { message: "refused: " + TOKEN + " " + BODY } }), {
+    status,
+  });
 }
 function transport(): Error {
   return new Error("connect ECONNREFUSED " + TOKEN + " " + BODY);

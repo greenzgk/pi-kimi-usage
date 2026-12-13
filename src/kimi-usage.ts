@@ -27,17 +27,20 @@
  *   each fetch; stickiness follows the last SUCCESSFUL read only - a both-fail,
  *   abandoned or past-deadline exchange leaves it unchanged; the sticky host is
  *   process-lifetime state (module instance), reset by nothing.
- * - Panel (#6): /kimi-usage renders a static snapshot widget above the editor.
- *   Documented decisions: the command handler AWAITS the policy-gated read -
- *   a fresh cached read renders immediately (no request), an expired cache
- *   re-reads and the panel renders only when that read lands (no stale
- *   re-render, no loading row); a late arrival never updates an open panel -
- *   that is what "static snapshot" means - late reads move the footer only.
- *   Invoking while a read is in flight with nothing cached is a silent no-op.
- *   A failed read shows a minimal "usage unavailable" row (per-cause text is
- *   #7). The panel resolves kimi auth directly so it works under ANY model;
- *   the footer stays kimi-only (panel reads skip the model gate; footer
- *   renders keep guarding internally).
+ * - Panel (#6, force/join semantics since #8): /kimi-usage renders a static
+ *   snapshot widget above the editor. Documented decisions: every invocation
+ *   forces a FRESH exchange (the TTL never makes the command serve from
+ *   cache); if a read is already in flight the command JOINS it, and the
+ *   panel renders when that read lands - including a read abandoned mid-
+ *   await, which falls through to the generic cause row instead of rendering
+ *   nothing (#8-A). Re-invoking hides the panel; a new agent turn starting
+ *   while the command awaits cancels the pending open via the turn-epoch
+ *   guard (#8-B). A late background read never updates an open panel - that
+ *   is what "static snapshot" means - late arrivals move the footer only.
+ *   A failed read shows "usage unavailable" or a per-cause row (#7 + #8-C).
+ *   The panel resolves kimi auth directly so it works under ANY model; the
+ *   footer stays kimi-only (panel reads skip the model gate; footer renders
+ *   keep guarding internally).
  */
 import type {
   ExtensionAPI,
@@ -57,6 +60,28 @@ const FOOTER_CELLS = 6;
 const PANEL_CELLS = 20;
 /** Width of the panel percent column (padStart(4) renders "  85%" style). */
 const PANEL_PERCENT_WIDTH = 4;
+/**
+ * Refresh policy (#3): at most one read ATTEMPT per this TTL - counted from
+ * the start of the last attempt, success or failure alike, so a failing API
+ * cannot turn trigger storms into retry storms (user story 7). A trigger that
+ * starts no request still re-renders the footer's last outcome inside this
+ * TTL: the broken bar when the latest attempt failed, else the last successful
+ * read while it is fresh, so the bar stays visible (#4).
+ */
+const REFRESH_TTL_MS = 60_000;
+/**
+ * Request deadline (#3): a read taking this long or longer is abandoned as a
+ * failed read. Deliberately implemented WITHOUT timers: elapsed time is compared
+ * against the injected clock at observation points instead of being scheduled -
+ * a trigger that finds the in-flight read past deadline aborts and counts it
+ * failed before deciding what to do next, and a read that completes past its
+ * deadline is counted failed on completion. A hung request with no later trigger
+ * is reclaimed by its own late completion; nothing is ever scheduled, so idle
+ * time costs zero work (fake-clock test proves this). Since #5 the deadline
+ * bounds the whole multi-host EXCHANGE (primary plus a possible fallback),
+ * not one fetch: both hosts share this single budget.
+ */
+const REQUEST_TIMEOUT_MS = 15_000;
 const PROVIDER_ID = "kimi-coding";
 const PRIMARY_HOST = "https://api.kimi.com";
 /** Region fallback host (#5): tried once when the sticky host answers non-2xx. */
@@ -109,28 +134,6 @@ const CAUSE_NETWORK = "network unreachable";
 const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
 const FIXED_POINT_CENTS = 1_000_000;
-/**
- * Refresh policy (#3): at most one read ATTEMPT per this TTL - counted from
- * the start of the last attempt, success or failure alike, so a failing API
- * cannot turn trigger storms into retry storms (user story 7). A trigger that
- * starts no request still re-renders the footer's last outcome inside this
- * TTL: the broken bar when the latest attempt failed, else the last successful
- * read while it is fresh, so the bar stays visible (#4).
- */
-const REFRESH_TTL_MS = 60_000;
-/**
- * Request deadline (#3): a read taking this long or longer is abandoned as a
- * failed read. Deliberately implemented WITHOUT timers: elapsed time is compared
- * against the injected clock at observation points instead of being scheduled -
- * a trigger that finds the in-flight read past deadline aborts and counts it
- * failed before deciding what to do next, and a read that completes past its
- * deadline is counted failed on completion. A hung request with no later trigger
- * is reclaimed by its own late completion; nothing is ever scheduled, so idle
- * time costs zero work (fake-clock test proves this). Since #5 the deadline
- * bounds the whole multi-host EXCHANGE (primary plus a possible fallback),
- * not one fetch: both hosts share this single budget.
- */
-const REQUEST_TIMEOUT_MS = 15_000;
 
 // ------------------------------------------------------------- parsed model ---
 export type UsageUnit = "minute" | "hour" | "day" | "week";
@@ -317,7 +320,6 @@ function footerFrame(
 function kimiFooterActive(ctx: ExtensionContext): boolean {
   return ctx.model?.provider === PROVIDER_ID;
 }
-
 
 function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
   const fill = fillCells(remainingPercent, FOOTER_CELLS);

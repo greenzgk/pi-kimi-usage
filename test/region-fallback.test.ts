@@ -38,13 +38,9 @@ describe("region fallback: non-2xx on the preferred host triggers one try on the
         String(status),
       ).toEqual([PRIMARY_URL, FALLBACK_URL]);
       // The retry is THE SAME request: GET with the identical Bearer.
-      expect(fake.fetchCalls[0]?.headers["authorization"], String(status)).toBe(
-        FAKE_BEARER,
-      );
+      expect(fake.fetchCalls[0]?.headers["authorization"], String(status)).toBe(FAKE_BEARER);
       expect(fake.fetchCalls[1]?.method, String(status)).toBe("GET");
-      expect(fake.fetchCalls[1]?.headers["authorization"], String(status)).toBe(
-        FAKE_BEARER,
-      );
+      expect(fake.fetchCalls[1]?.headers["authorization"], String(status)).toBe(FAKE_BEARER);
       // The fallback answer is an ordinary success: the bar renders from it.
       expect(fake.latestStatus(), String(status)).toBe(BAR_85);
     }
