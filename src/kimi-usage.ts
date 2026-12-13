@@ -17,6 +17,16 @@
  *   window, while the full parsed read stays cached for the ticket 6-7 panel.
  * - pi theme tokens have no literal "yellow"/"red": the spec colors map to the
  *   "warning" and "error" theme tokens (rendered yellow/red by the default theme).
+ * - Region fallback (#5): a read EXCHANGE starts at the sticky host - primary
+ *   until some host has proven itself - and if that host answers non-2xx the
+ *   SAME request goes ONCE to the other region host with the same Bearer, so
+ *   an international membership works with zero configuration. Documented
+ *   decisions: a transport throw is NOT retried on the other host (the ticket
+ *   trigger is a REFUSED request; a connect failure means no network, where a
+ *   second host buys nothing); the 15s deadline bounds the whole exchange, not
+ *   each fetch; stickiness follows the last SUCCESSFUL read only - a both-fail,
+ *   abandoned or past-deadline exchange leaves it unchanged; the sticky host is
+ *   process-lifetime state (module instance), reset by nothing.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -51,7 +61,9 @@ const REFRESH_TTL_MS = 60_000;
  * failed before deciding what to do next, and a read that completes past its
  * deadline is counted failed on completion. A hung request with no later trigger
  * is reclaimed by its own late completion; nothing is ever scheduled, so idle
- * time costs zero work (fake-clock test proves this).
+ * time costs zero work (fake-clock test proves this). Since #5 the deadline
+ * bounds the whole multi-host EXCHANGE (primary plus a possible fallback),
+ * not one fetch: both hosts share this single budget.
  */
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -468,6 +480,15 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
         if (abandoned()) return; // superseded: the newer attempt owns the footer
         if (!response.ok) {
           // #5: the host refused (any non-2xx). One retry, other region host.
+          // The REQUEST_TIMEOUT_MS deadline bounds the WHOLE exchange, not each
+          // fetch: primary and fallback share one budget, so if the first answer
+          // already spent it, the exchange fails right here without spending a
+          // second request. A fallback answer that lands late is failed on
+          // completion by the same deadline check the single fetch used (#3).
+          if (pastDeadline(startedAt)) {
+            failFooter(ctx); // exchange budget spent: no fallback request
+            return;
+          }
           host = host === PRIMARY_HOST ? FALLBACK_HOST : PRIMARY_HOST;
           try {
             response = await sendTo(host);

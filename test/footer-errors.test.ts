@@ -164,11 +164,7 @@ describe("footer error state: persistence, throttle and model switching (public 
     // #5: both hosts refuse before the attempt fails - the fresh success after
     // the TTL is a single request again (a both-fail exchange left stickiness).
     const fake = makeFakePi({
-      responses: [
-        httpError(401),
-        httpError(401),
-        jsonResponse(fixtureNormal),
-      ],
+      responses: [httpError(401), httpError(401), jsonResponse(fixtureNormal)],
     });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
