@@ -21,12 +21,14 @@ import {
 } from "./helpers.ts";
 
 describe("footer error state: failed reads render the broken bar (public entry seam)", () => {
-  it("renders the broken bar when the API answers 401, 402 or 403", async () => {
+  it("renders the broken bar when both region hosts answer 401, 402 or 403", async () => {
     for (const status of [401, 402, 403]) {
-      const fake = makeFakePi({ responses: [httpError(status)] });
+      // #5: the exchange tries both region hosts; the read only fails once the
+      // fallback refuses too - the bar itself stays #4 behavior.
+      const fake = makeFakePi({ responses: [httpError(status), httpError(status)] });
       activate(fake);
       await fake.emit("session_start", { reason: "startup" });
-      expect(fake.fetchCalls, String(status)).toHaveLength(1);
+      expect(fake.fetchCalls, String(status)).toHaveLength(2);
       expect(fake.statuses, String(status)).toHaveLength(1);
       expect(fake.latestStatus(), String(status)).toBe(BAR_ERROR);
     }
@@ -159,23 +161,32 @@ describe("footer error state: persistence, throttle and model switching (public 
   });
 
   it("model round trip after a failure: switch away clears, switch back re-shows the broken bar", async () => {
-    const fake = makeFakePi({ responses: [httpError(401), jsonResponse(fixtureNormal)] });
+    // #5: both hosts refuse before the attempt fails - the fresh success after
+    // the TTL is a single request again (a both-fail exchange left stickiness).
+    const fake = makeFakePi({
+      responses: [
+        httpError(401),
+        httpError(401),
+        jsonResponse(fixtureNormal),
+      ],
+    });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
     expect(fake.latestStatus()).toBe(BAR_ERROR);
 
     await selectModel(fake, "anthropic");
     expect(fake.latestStatus()).toBeUndefined(); // cleared, not a broken bar under another provider
-    expect(fake.fetchCalls).toHaveLength(1);
+    expect(fake.fetchCalls).toHaveLength(2); // #5: primary + fallback both refused
 
     await selectModel(fake, "kimi-coding");
-    expect(fake.fetchCalls).toHaveLength(1); // in-TTL switch back: no request
+    expect(fake.fetchCalls).toHaveLength(2); // in-TTL switch back: no request
     expect(fake.latestStatus()).toBe(BAR_ERROR); // re-rendered from the error state, not silence
 
     expireTtl(fake);
     await selectModel(fake, "anthropic");
     await selectModel(fake, "kimi-coding");
-    expect(fake.fetchCalls).toHaveLength(2); // outside the TTL: the switch back reads fresh
+    // Outside the TTL the switch back reads fresh, straight to the primary host.
+    expect(fake.fetchCalls).toHaveLength(3);
     expect(fake.latestStatus()).toBe(BAR_85); // and the success replaces the failure
   });
 });

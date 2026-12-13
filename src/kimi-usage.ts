@@ -23,6 +23,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 // ----------------------------------------------------------------- constants ---
 const PROVIDER_ID = "kimi-coding";
 const PRIMARY_HOST = "https://api.kimi.com";
+/** Region fallback host (#5): tried once when the preferred host answers non-2xx. */
+const FALLBACK_HOST = "https://api.kimi.ai";
 const USAGE_PATH = "/coding/v1/usages";
 const STATUS_KEY = "kimi-usage";
 const FOOTER_CELLS = 6;
@@ -327,6 +329,15 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
     let inflight: { token: object; startedAt: number; controller: AbortController } | undefined;
     /** Start time of the last read attempt, success OR failure (#3 story 7). */
     let lastAttemptAt: number | undefined;
+    /**
+     * The sticky host (#5): whichever host last COMPLETED a successful read,
+     * for the process lifetime - this closure IS the module instance, so
+     * sessions ending, model switches and failed reads never reset it, and
+     * nothing else writes it (no config, no UI). Attempts start here; until any
+     * host has proven itself that is PRIMARY_HOST. A failed exchange changes
+     * nothing: stickiness only ever follows success.
+     */
+    let preferredHost = PRIMARY_HOST;
 
     const pastDeadline = (startedAt: number): boolean => now() - startedAt >= REQUEST_TIMEOUT_MS;
     /** The last successful read while still inside the TTL, else undefined. */
@@ -435,26 +446,45 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           return;
         }
 
-        // Host is pinned to PRIMARY_HOST; host/fallback selection is ticket 5.
-        let response: Response;
-        try {
-          response = await (doFetch ?? fetch)(PRIMARY_HOST + USAGE_PATH, {
+        // The read exchange (#5): preferred host first; if it answers non-2xx,
+        // the SAME request goes once to the other region host with the same
+        // Bearer. One AbortController covers both fetches, so abandonment
+        // aborts whichever of them is in flight.
+        const sendTo = (host: string): Promise<Response> =>
+          (doFetch ?? fetch)(host + USAGE_PATH, {
             method: "GET",
             headers: { authorization: `Bearer ${bearer}` },
             signal: controller.signal,
           });
+        let host = preferredHost; // sticky-or-primary (#5); set on success below
+        let response: Response;
+        try {
+          response = await sendTo(host);
         } catch {
           if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
           failFooter(ctx); // #4: transport failure - the read failed
           return;
         }
         if (abandoned()) return; // superseded: the newer attempt owns the footer
-        // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read. The
-        // per-status reason mapping lives in the panel (#7); the footer stays
-        // lossy, so every refused status renders the same broken bar.
         if (!response.ok) {
-          failFooter(ctx);
-          return;
+          // #5: the host refused (any non-2xx). One retry, other region host.
+          host = host === PRIMARY_HOST ? FALLBACK_HOST : PRIMARY_HOST;
+          try {
+            response = await sendTo(host);
+          } catch {
+            if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
+            failFooter(ctx); // #4: transport failure - the read failed
+            return;
+          }
+          if (abandoned()) return; // superseded: the newer attempt owns the footer
+          // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read -
+          // here that means BOTH hosts refused. The per-status reason mapping
+          // lives in the panel (#7); the footer stays lossy, so every refused
+          // status renders the same broken bar.
+          if (!response.ok) {
+            failFooter(ctx);
+            return;
+          }
         }
 
         let payload: unknown;
@@ -480,6 +510,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
           return;
         }
         lastRead = { usage, readAt: now() };
+        preferredHost = host; // #5: the host that answered is now the sticky one
         footerError = false; // a success replaces the failure (see footerError)
         renderFooterFromRead(ctx, usage);
       } finally {

@@ -200,7 +200,13 @@ describe("kimi-usage footer bar (public entry seam)", () => {
   });
 
   it("renders the broken bar when the response is not ok (#4)", async () => {
-    const fake = makeFakePi({ responses: [new Response("nope", { status: 500 })] });
+    // #5: a failed read is a two-host exchange now - both hosts must refuse.
+    const fake = makeFakePi({
+      responses: [
+        new Response("nope", { status: 500 }),
+        new Response("nope", { status: 500 }),
+      ],
+    });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
