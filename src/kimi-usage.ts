@@ -638,6 +638,7 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
 
           return;
         }
+
         const usage = parseUsagePayload(payload);
         if (usage === null) {
           // An ok response whose body is not usage data is a failed read: broken bar, nothing cached, and a mapped cause from earlier survives this unmapped answer.

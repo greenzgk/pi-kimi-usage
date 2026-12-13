@@ -216,6 +216,7 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     const calls: string[] = [];
     globalThis.fetch = (async (input: unknown) => {
       calls.push(String(input));
+
       return jsonResponse(fixtureNormal);
     }) as typeof globalThis.fetch;
     const fake = makeFakePi();

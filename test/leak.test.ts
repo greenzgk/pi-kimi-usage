@@ -28,6 +28,7 @@ const BODY = "RAWBODY-SENTINEL-9d2c";
 function leakySuccess(): Response {
   const payload = JSON.parse(fixtureNormal) as Record<string, unknown>;
   payload.debug = TOKEN + " " + BODY; // ignored by the parser - must never render
+
   return new Response(JSON.stringify(payload), { status: 200 });
 }
 function refused(status: number): Response {

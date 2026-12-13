@@ -268,10 +268,13 @@ export function makeFakePi(options: FakeOptions = {}): FakePi {
         rejectCall(new Error("AbortError: signal aborted"));
       });
       fetchDeferreds.push({ resolve: resolveCall, reject: rejectCall });
+
       return pending;
     }
+
     const next = responses.length > 0 ? responses.shift() : new Response("{}", { status: 200 });
     if (next instanceof Error) throw next;
+
     return next ?? new Response("{}", { status: 200 });
   }
 

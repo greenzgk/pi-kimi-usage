@@ -246,6 +246,7 @@ describe("panel failure causes (public entry seam)", () => {
     const fake = makeFakePi(options);
     activate(fake);
     await fake.invokeCommand("kimi-usage");
+
     return { lines: fake.latestWidget()?.lines ?? [], fake };
   }
 

@@ -83,6 +83,7 @@ export function payloadWithFiveHour(
   if (!five) throw new Error("fixture lost its 5h row");
   five.window = { duration, timeUnit };
   five.detail = { used, limit };
+
   return JSON.stringify(payload);
 }
 
