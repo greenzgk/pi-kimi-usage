@@ -49,12 +49,14 @@ function row(
 // The normal fixture renders (CLOCK_START = 2026-12-13T00:00:00Z, TZ pinned to
 // UTC by helpers.ts): summary 'usage' 87.65% -> fill 18, 88%, reset +7d;
 // 5h 85% -> fill 17, reset +10h; week 60% -> fill 12, reset +7d.
-// Name column width = 5 ("usage"). Booster line added with #7's booster slice.
+// Name column width = 5 ("usage"). The fixture's booster wallet carries
+// 3,000,000 fixed-point units = 3 cents -> the booster line renders too.
 const NORMAL_PANEL = [
   TITLE,
   row("usage", 5, "accent", 18, "88", "resets Dec 20"),
   row("5h", 5, "accent", 17, "85", "resets 10:00"),
   row("week", 5, "accent", 12, "60", "resets Dec 20"),
+  "booster 0.03 USD",
 ];
 
 describe("usage panel: command registration and opening (public entry seam)", () => {

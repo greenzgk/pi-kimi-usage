@@ -70,6 +70,9 @@ const RESET_WORD = "resets";
 const RESET_DATE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 /** English month abbreviations for the date form - the UI language is English, and this keeps the label locale-independent. */
 const MONTH_ABBREVIATIONS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** Panel (#7): booster wallet line, e.g. "booster 12.34 USD". */
+const BOOSTER_WORD = "booster";
+const BOOSTER_CURRENCY = "USD";
 /** Derived window label when the payload has no name: duration + unit suffix (45m, 5h, 30d, 1w). */
 const UNIT_SUFFIX: Record<UsageUnit, string> = { minute: "m", hour: "h", day: "d", week: "w" };
 /** Booster balance is fixed-point: 1e6 units per cent. */
@@ -349,6 +352,17 @@ function resetLabel(resetAt: string | undefined, nowMs: number): string | undefi
 }
 
 /**
+/**
+ * Booster wallet line (#7). boosterCents is INTEGER cents - the parser already
+ * converted the fixed-point balance and rounded any sub-cent remainder UP to
+ * one cent (fixedPointToCents) - so cents/100 printed with toFixed(2) is exact
+ * at cent scale and never re-rounds a fraction (documented rounding decision).
+ */
+function boosterLine(boosterCents: number): string {
+  return `${BOOSTER_WORD} ${(boosterCents / 100).toFixed(2)} ${BOOSTER_CURRENCY}`;
+}
+
+/**
  * Snapshot rows: title, then the summary row (the payload's monthly aggregate,
  * when present) and one row per limit window. Names are padStart-aligned to the
  * widest label and percents padStart(4), so mixed rows right-align:
@@ -377,6 +391,11 @@ function panelLines(
         (reset === undefined ? "" : PANEL_SEPARATOR + reset)
       );
     }),
+    // Booster wallet line (#7): only for a positive balance; absent/zero shows
+    // no line at all (an empty wallet is not headroom worth reporting).
+    ...(usage.boosterCents !== undefined && usage.boosterCents > 0
+      ? [boosterLine(usage.boosterCents)]
+      : []),
   ];
 }
 

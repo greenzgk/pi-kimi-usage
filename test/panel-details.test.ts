@@ -140,3 +140,63 @@ describe("panel reset column (public entry seam)", () => {
     ]);
   });
 });
+/** Fixed-point booster amount for `cents` (1e6 fixed-point units per cent). */
+function fixed(cents: number): number {
+  return cents * 1_000_000;
+}
+
+/** One-window payload with an optional boosterWallet block. */
+function payloadWithBooster(booster: unknown): string {
+  return JSON.stringify({
+    limits: [
+      {
+        name: "w",
+        window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
+        detail: { used: 0, limit: 100 },
+      },
+    ],
+    ...(booster === undefined ? {} : { boosterWallet: booster }),
+  });
+}
+
+describe("panel booster line (public entry seam)", () => {
+  it("shows the booster line only for a positive balance, printed at exact cent scale", async () => {
+    const cases: [unknown, string | undefined][] = [
+      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(1234) } }, "booster 12.34 USD"],
+      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(5) } }, "booster 0.05 USD"],
+      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: fixed(100000) } }, "booster 1000.00 USD"],
+      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: 500_000 } }, "booster 0.01 USD"],
+      [{ balance: { type: "BOOSTER", amount: fixed(5000), amountLeft: 0 } }, undefined],
+      [undefined, undefined],
+    ];
+    for (const [booster, line] of cases) {
+      const fake = makeFakePi({ responses: [jsonResponse(payloadWithBooster(booster))] });
+      activate(fake);
+      await fake.invokeCommand("kimi-usage");
+      const lines = fake.latestWidget()?.lines ?? [];
+      expect(lines[1]).toBe(row("w", 1, "accent", 20, "100"));
+      expect(lines.length).toBe(line === undefined ? 2 : 3);
+      if (line !== undefined) expect(lines[2]).toBe(line);
+    }
+  });
+
+  it("appends the booster line after the window rows of a multi-row panel", async () => {
+    const body = JSON.stringify({
+      usage: { name: "usage", used: 123_456, limit: 1_000_000 },
+      limits: [
+        { name: "5h", window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { used: 15, limit: 100 } },
+      ],
+      boosterWallet: { balance: { type: "BOOSTER", amount: fixed(10), amountLeft: fixed(7) } },
+    });
+    const fake = makeFakePi({ responses: [jsonResponse(body)] });
+    activate(fake);
+    await fake.invokeCommand("kimi-usage");
+    expect(fake.latestWidget()?.lines).toEqual([
+      TITLE,
+      row("usage", 5, "accent", 18, "88"),
+      row("5h", 5, "accent", 17, "85"),
+      "booster 0.07 USD",
+    ]);
+  });
+});
+
