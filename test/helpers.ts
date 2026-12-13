@@ -34,6 +34,18 @@ export function jsonResponse(body: string): Response {
 export const BAR_85 = "<<dim:[>><<accent:#####>><<dim:-]•5h>>";
 export const BAR_30 = "<<dim:[>><<warning:##>><<dim:----]•5h>>";
 
+/**
+ * The broken footer bar (#4): what replaces the bar whenever the usage read
+ * failed (story 16). Exactly FOOTER_CELLS question marks, error-colored fill,
+ * dim brackets and label.
+ */
+export const BAR_ERROR = "<<dim:[>><<error:??????>><<dim:]•5h>>";
+
+/** HTTP error fixture (#4): a response with `status` and an inert JSON body. */
+export function httpError(status: number): Response {
+  return new Response(JSON.stringify({ error: { message: "fake failure" } }), { status });
+}
+
 /** Mirror of REFRESH_TTL_MS: advancing this far closes every prior gate window. */
 export const REFRESH_TTL = 60_000;
 

@@ -3,6 +3,7 @@ import { createKimiUsageExtension } from "../src/kimi-usage.ts";
 import { CLOCK_START, makeFakePi } from "./fake-pi.ts";
 import {
   activate,
+  BAR_ERROR,
   fixtureNormal,
   jsonResponse,
   payloadWithFiveHour,
@@ -69,13 +70,14 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.statuses).toHaveLength(0);
   });
 
-  it("does nothing when provider auth cannot be resolved", async () => {
+  it("renders the broken bar when provider auth cannot be resolved (#4)", async () => {
     const fake = makeFakePi({ auth: undefined });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(0);
-    expect(fake.statuses).toHaveLength(0);
+    expect(fake.statuses).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
   it("colors the bar by remaining percent: accent >50, warning 20-50, error <20", async () => {
@@ -187,21 +189,23 @@ describe("kimi-usage footer bar (public entry seam)", () => {
     expect(fake.clock.now()).toBe(CLOCK_START + 90_000);
   });
 
-  it("keeps quiet when the network call fails", async () => {
+  it("renders the broken bar when the network call fails (#4)", async () => {
     const fake = makeFakePi({ responses: [new Error("network down")] });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
     expect(fake.fetchCalls).toHaveLength(1);
-    expect(fake.statuses).toHaveLength(0);
+    expect(fake.statuses).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
-  it("keeps quiet when the response is not ok", async () => {
+  it("renders the broken bar when the response is not ok (#4)", async () => {
     const fake = makeFakePi({ responses: [new Response("nope", { status: 500 })] });
     activate(fake);
     await fake.emit("session_start", { reason: "startup" });
 
-    expect(fake.statuses).toHaveLength(0);
+    expect(fake.statuses).toHaveLength(1);
+    expect(fake.latestStatus()).toBe(BAR_ERROR);
   });
 
   it("uses the global fetch when no fetch is injected", async () => {

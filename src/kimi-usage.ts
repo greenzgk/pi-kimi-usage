@@ -4,7 +4,8 @@
  * Ticket 2 scope: extension scaffold + fake-pi test harness + footer 5h bar +
  * full wire-format parsing behind the public entry (cached read for the later
  * panel). Refresh policy (TTL cache, single-flight, 15s deadline): ticket 3.
- * Error state + model-switch gating hardening: ticket 4.
+ * Error state + model-switch gating hardening: ticket 4 (broken bar on any
+ * failed read, last-outcome-wins persistence; see the footerError decision).
  * Region fallback (api.kimi.ai sticky host): ticket 5.
  * /kimi-usage detail panel: tickets 6-7.
  *
@@ -35,8 +36,9 @@ const FIXED_POINT_CENTS = 1_000_000;
  * Refresh policy (#3): at most one read ATTEMPT per this TTL - counted from
  * the start of the last attempt, success or failure alike, so a failing API
  * cannot turn trigger storms into retry storms (user story 7). A trigger that
- * starts no request still renders the last successful read while it is inside
- * this TTL, so the bar stays visible.
+ * starts no request still re-renders the footer's last outcome inside this
+ * TTL: the broken bar when the latest attempt failed, else the last successful
+ * read while it is fresh, so the bar stays visible (#4).
  */
 const REFRESH_TTL_MS = 60_000;
 /**
@@ -215,11 +217,35 @@ function fillColorRole(remainingPercent: number): "accent" | "warning" | "error"
   return "error";
 }
 
+/**
+ * Footer renders are gated on the ACTIVE model (#4): a read that completes
+ * after the user switched to another provider must not (re)appear there.
+ */
+function kimiFooterActive(ctx: ExtensionContext): boolean {
+  return ctx.model?.provider === PROVIDER_ID;
+}
+
 /** Render the cached/successful read's 5h window into the footer (if present). */
 function renderFooterFromRead(ctx: ExtensionContext, usage: UsageRead): void {
+  if (!kimiFooterActive(ctx)) return;
   const five = usage.windows.find((w) => w.duration === 5 && w.unit === "hour");
   if (five === undefined) return;
   ctx.ui.setStatus(STATUS_KEY, renderFooterBar(ctx.ui.theme, five.remainingPercent));
+}
+
+/**
+ * The broken bar (#4, story 16): [??????]•5h - a failed read means the data
+ * behind the bar is broken, and silence must never be ambiguous. Lossy on
+ * purpose: the exact cause belongs to the panel (#7), never the footer.
+ */
+function renderFooterError(ctx: ExtensionContext): void {
+  if (!kimiFooterActive(ctx)) return;
+  ctx.ui.setStatus(
+    STATUS_KEY,
+    ctx.ui.theme.fg("dim", "[") +
+      ctx.ui.theme.fg("error", "?".repeat(FOOTER_CELLS)) +
+      ctx.ui.theme.fg("dim", "]•" + LABEL_5H),
+  );
 }
 
 function renderFooterBar(theme: ExtensionContext["ui"]["theme"], remainingPercent: number): string {
@@ -277,6 +303,21 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
     /** Last successful read: full parsed payload + clock stamp. Panel (#6/#7) reads this. */
     let lastRead: { usage: UsageRead; readAt: number } | undefined;
     /**
+     * Footer error state (#4). Set when a read attempt fails, cleared when one
+     * succeeds - so it always describes the LATEST outcome. Decision (#4):
+     * last-outcome-wins. While set, every footer render shows the broken bar,
+     * including re-renders from suppressed in-TTL triggers (model switch back,
+     * settled during an in-flight read), and the broken bar persists until a
+     * successful read replaces it. Rationale: story 16 promises the broken bar
+     * 'whenever the usage read fails' - re-showing a stale success after the
+     * latest attempt failed would claim data the API just refused (a 402 quota
+     * exhaustion shown under an '85% left' bar is exactly the ambiguity this
+     * ticket removes). A suppressed trigger must never re-trigger or bypass the
+     * attempt gate either: the error state changes what it RENDERS, not whether
+     * it requests.
+     */
+    let footerError = false;
+    /**
      * Single-flight marker (#3): set for the whole read operation (auth + fetch +
      * parse) so concurrent triggers start no second request. Cleared when the
      * read finishes; a past-deadline read is abandoned by the next trigger, which
@@ -293,6 +334,17 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       lastRead !== undefined && now() - lastRead.readAt < REFRESH_TTL_MS
         ? lastRead.usage
         : undefined;
+
+    /**
+     * A read attempt just failed (#4): mark the footer's latest outcome broken
+     * and show the broken bar. Never touches the attempt gate or the success
+     * cache - the gate already counts this attempt (lastAttemptAt was set at
+     * its start), so a failed read cannot re-trigger or bypass the throttle.
+     */
+    const failFooter = (ctx: ExtensionContext): void => {
+      footerError = true;
+      renderFooterError(ctx);
+    };
 
     const refresh = async (ctx: ExtensionContext): Promise<void> => {
       if (!ctx.hasUI) return;
@@ -348,9 +400,18 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
       try {
         const authResult = await ctx.modelRegistry.getProviderAuth(PROVIDER_ID);
         if (abandoned()) return; // abandoned; already counted failed
-        if (!authResult) return; // ticket 4: signed-out / re-auth notification
+        // #4: signed-out / broken provider auth - the read failed before any
+        // network call. The panel (#7) names this 'login required'; the
+        // footer contract is lossy, so it just shows the broken bar.
+        if (!authResult) {
+          failFooter(ctx);
+          return;
+        }
         const bearer = bearerToken(authResult.auth.apiKey, authResult.auth.headers);
-        if (!bearer) return; // ticket 4: error state
+        if (!bearer) {
+          failFooter(ctx); // #4: resolved auth carries no usable bearer
+          return;
+        }
 
         // Host is pinned to PRIMARY_HOST; host/fallback selection is ticket 5.
         let response: Response;
@@ -361,24 +422,40 @@ export function createKimiUsageExtension(deps: KimiUsageExtensionDeps = {}) {
             signal: controller.signal,
           });
         } catch {
-          return; // network error or our own abort; ticket 4 shows the error
+          if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
+          failFooter(ctx); // #4: transport failure - the read failed
+          return;
         }
-        if (abandoned()) return;
-        if (!response.ok) return; // ticket 4: status -> message mapping
+        if (abandoned()) return; // superseded: the newer attempt owns the footer
+        // #4: ANY non-2xx (401, 402, 403 and friends) is a failed read. The
+        // per-status reason mapping lives in the panel (#7); the footer stays
+        // lossy, so every refused status renders the same broken bar.
+        if (!response.ok) {
+          failFooter(ctx);
+          return;
+        }
 
         let payload: unknown;
         try {
           payload = await response.json();
         } catch {
-          return; // body read failed or was aborted; ticket 4
+          if (abandoned()) return; // our own abort: counted failed at abandon time (#4)
+          failFooter(ctx); // #4: body read failed - the read failed
+          return;
         }
         if (abandoned()) return;
         if (pastDeadline(startedAt)) {
           return; // exceeded 15s: abandoned, counted failed - no cache, no render
         }
         const usage = parseUsagePayload(payload);
-        if (usage === null) return;
+        if (usage === null) {
+          // #4: an ok response whose body is not usage data is still a read
+          // that failed to produce usage - broken bar, nothing cached.
+          failFooter(ctx);
+          return;
+        }
         lastRead = { usage, readAt: now() };
+        footerError = false; // a success replaces the failure (see footerError)
         renderFooterFromRead(ctx, usage);
       } finally {
         if (inflight?.token === token) inflight = undefined;
