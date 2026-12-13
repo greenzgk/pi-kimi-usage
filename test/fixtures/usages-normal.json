@@ -1,0 +1,23 @@
+{
+  "usage": {
+    "name": "usage",
+    "used": 123456,
+    "limit": 1000000,
+    "resetTime": "2026-12-20T00:00:00Z"
+  },
+  "limits": [
+    {
+      "name": "5h",
+      "window": { "duration": 5, "timeUnit": "TIME_UNIT_HOUR" },
+      "detail": { "used": 15, "limit": 100, "resetTime": "2026-12-13T10:00:00Z" }
+    },
+    {
+      "name": "week",
+      "window": { "duration": 1, "timeUnit": "TIME_UNIT_WEEK" },
+      "detail": { "used": 40, "limit": 100, "resetTime": "2026-12-20T00:00:00Z" }
+    }
+  ],
+  "boosterWallet": {
+    "balance": { "type": "BOOSTER", "amount": 10000000, "amountLeft": 3000000 }
+  }
+}
